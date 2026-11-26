@@ -18,3 +18,17 @@ Order per tick:
 1. Apply inputs (movement intent, skill casts)
 2. `physics.Step` (integrate, collide, resolve, sweep projectiles, raycasts)
 3. Read contacts and hits → damage, deaths, ghost relations
+
+Today, before `physics` exists:
+- One chair per player. Inputs: `Join`, `Leave`, `Hold` (keys held now + keys pressed since
+  the last tick).
+- Disconnecting (`Leave`) does not remove the chair: it stays still and vulnerable for
+  `ReconnectTicks` (60 s). A `Join` in time takes it back where it is; after that it is removed.
+  Only in memory: restarting the server still loses everything (persistence = exodustWeb, later).
+- `buffer.go`: a press waits up to `BufferTicks` (200 ms) for an action to use it, once.
+  Held = state (walk, block); press = event (attack, jump). Nothing uses presses yet.
+- `move.go`: held arrows → 2 m/s, no acceleration; rectangle (AABB) walls, axis by axis, so
+  chairs slide along walls. Chairs pass through each other: whether players collide is the
+  ghost rule's call (physics M5).
+- `world.go`: the box and the chair's size, copied from the Blender models.
+- `fixed.go`: only the fixed-point helpers the chair needs. The real math library is physics M0.
