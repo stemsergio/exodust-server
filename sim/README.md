@@ -30,5 +30,7 @@ Today, before `physics` exists:
 - `move.go`: held arrows → 2 m/s, no acceleration; rectangle (AABB) walls, axis by axis, so
   chairs slide along walls. Chairs pass through each other: whether players collide is the
   ghost rule's call (physics M5).
-- `world.go`: the box and the chair's size, copied from the Blender models.
+- `world.go`: the level as a grid of 3 m cells (today the Tetris Z: `"##."`, `".##"`). Walls
+  and spawn points are derived from the grid; the Blender script
+  (`Assets/source/levels/tetromino-z`) builds the model from the same grid. Plus the chair's size.
 - `fixed.go`: only the fixed-point helpers the chair needs. The real math library is physics M0.

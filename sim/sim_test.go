@@ -5,7 +5,8 @@ import (
 	"testing"
 )
 
-// joined returns a fresh world where player p has just joined.
+// joined returns a fresh world where player p has just joined. Being the first
+// chair, it stands at spawnPoints[0]: the centre of cell 0,0, at (-3, -1.5) m.
 func joined(p PlayerID) State {
 	return Tick(State{}, []Input{{Kind: Join, Player: p}})
 }
@@ -64,9 +65,9 @@ func TestTickDoesNotChangeItsInput(t *testing.T) {
 
 // ----------------------------------------------------------------- joining and leaving
 
-func TestFirstChairSpawnsInTheMiddle(t *testing.T) {
+func TestFirstChairSpawnsInTheFirstCell(t *testing.T) {
 	s := joined(7)
-	want := []Chair{{Player: 7}}
+	want := []Chair{{Player: 7, X: FromMM(-3000), Z: FromMM(-1500)}}
 	if !slices.Equal(s.Chairs, want) {
 		t.Fatalf("got %+v, want %+v", s.Chairs, want)
 	}
@@ -140,8 +141,9 @@ func TestChairIsRemovedWhenTheWindowEnds(t *testing.T) {
 		t.Fatalf("got %d chairs after %d ticks disconnected, want 0", len(s.Chairs), ReconnectTicks)
 	}
 	s = Tick(s, []Input{{Kind: Join, Player: 1}}) // too late: a new chair at the spawn
-	if c := s.Chairs[0]; c.X != 0 || c.Z != 0 {
-		t.Fatalf("late rejoin at (%d, %d), want the spawn (0, 0)", c.X, c.Z)
+	spawn := spawnPoints[0]
+	if c := s.Chairs[0]; c.X != spawn.X || c.Z != spawn.Z {
+		t.Fatalf("late rejoin at (%d, %d), want the spawn (%d, %d)", c.X, c.Z, spawn.X, spawn.Z)
 	}
 }
 
@@ -165,20 +167,22 @@ func TestInputsForPlayersWithoutAChairChangeNothing(t *testing.T) {
 // ----------------------------------------------------------------- moving
 
 func TestHoldMovesEveryTickUntilReleased(t *testing.T) {
-	s := holding(joined(1), 1, KeyRight, 10)
-	if got, want := s.Chairs[0].X, 10*chairStep; got != want {
-		t.Fatalf("after 10 ticks X = %d, want %d", got, want)
+	start := joined(1)
+	x0 := start.Chairs[0].X
+	s := holding(start, 1, KeyRight, 10)
+	if got, want := s.Chairs[0].X-x0, 10*chairStep; got != want {
+		t.Fatalf("after 10 ticks moved %d, want %d", got, want)
 	}
 	s = holding(s, 1, 0, 10)
-	if got, want := s.Chairs[0].X, 10*chairStep; got != want {
-		t.Fatalf("kept moving after release: X = %d, want %d", got, want)
+	if got, want := s.Chairs[0].X-x0, 10*chairStep; got != want {
+		t.Fatalf("kept moving after release: moved %d, want %d", got, want)
 	}
 }
 
 func TestArrowDirections(t *testing.T) {
 	cases := []struct {
 		keys         Keys
-		wantX, wantZ Fixed
+		wantX, wantZ Fixed // how far one tick moves the chair
 	}{
 		{KeyRight, chairStep, 0},
 		{KeyLeft, -chairStep, 0},
@@ -189,9 +193,11 @@ func TestArrowDirections(t *testing.T) {
 		{KeyUp | KeyRight, chairDiagonalStep, -chairDiagonalStep},
 	}
 	for _, tc := range cases {
-		c := holding(joined(1), 1, tc.keys, 1).Chairs[0]
-		if c.X != tc.wantX || c.Z != tc.wantZ {
-			t.Errorf("keys %04b: moved to (%d, %d), want (%d, %d)", tc.keys, c.X, c.Z, tc.wantX, tc.wantZ)
+		start := joined(1)
+		c := holding(start, 1, tc.keys, 1).Chairs[0]
+		dx, dz := c.X-start.Chairs[0].X, c.Z-start.Chairs[0].Z
+		if dx != tc.wantX || dz != tc.wantZ {
+			t.Errorf("keys %04b: moved (%d, %d), want (%d, %d)", tc.keys, dx, dz, tc.wantX, tc.wantZ)
 		}
 	}
 }
@@ -205,18 +211,34 @@ func TestDiagonalIsNotFaster(t *testing.T) {
 	}
 }
 
-// ----------------------------------------------------------------- walls
+// ----------------------------------------------------------------- the Z level
+// The expected numbers below are read off the drawing in world.go, in mm, and
+// written out by hand: they are not taken from buildWalls, so they test it.
+// The chair starts at the centre of cell 0,0: (-3000, -1500).
 
-func TestEachWallStopsTheChairFlush(t *testing.T) {
+func TestTheZHasTenWalls(t *testing.T) {
+	// Cell 0,0: far, near, left. Cell 0,1: far, right. Cell 1,1: near, left.
+	// Cell 1,2: far, near, right. Every other side faces another floor cell.
+	if len(walls) != 10 {
+		t.Fatalf("got %d walls, want 10", len(walls))
+	}
+}
+
+func TestEachArrowStopsAtItsWall(t *testing.T) {
+	fp := chairFootprint
 	cases := []struct {
 		name         string
 		keys         Keys
 		wantX, wantZ Fixed
 	}{
-		{"east", KeyRight, wallEast.MinX - chairFootprint.MaxX, 0},
-		{"west", KeyLeft, wallWest.MaxX - chairFootprint.MinX, 0},
-		{"north", KeyUp, 0, wallNorth.MaxZ - chairFootprint.MinZ},
-		{"south", KeyDown, 0, wallSouth.MinZ - chairFootprint.MaxZ},
+		// Right: across cell 0,1 to its right side (x = 1.5 m).
+		{"right", KeyRight, FromMM(1500) - fp.MaxX, FromMM(-1500)},
+		// Left: the left side of cell 0,0 (x = -4.5 m).
+		{"left", KeyLeft, FromMM(-4500) - fp.MinX, FromMM(-1500)},
+		// Up: the far wall (z = -3 m).
+		{"up", KeyUp, FromMM(-3000), FromMM(-3000) - fp.MinZ},
+		// Down: the step under cell 0,0 (z = 0), where cell 1,0 is empty.
+		{"down", KeyDown, FromMM(-3000), FromMM(0) - fp.MaxZ},
 	}
 	for _, tc := range cases {
 		c := holding(joined(1), 1, tc.keys, 200).Chairs[0]
@@ -226,12 +248,30 @@ func TestEachWallStopsTheChairFlush(t *testing.T) {
 	}
 }
 
-func TestDiagonalSlidesAlongTheWallIntoTheCorner(t *testing.T) {
+func TestDiagonalSlidesAcrossTheJointIntoTheCorner(t *testing.T) {
+	// Up and right from cell 0,0: the chair hits the far wall, then slides
+	// along it, across the joint between the far walls of cells 0,0 and 0,1,
+	// into the far right corner of cell 0,1.
 	c := holding(joined(1), 1, KeyUp|KeyRight, 300).Chairs[0]
-	wantX := wallEast.MinX - chairFootprint.MaxX
-	wantZ := wallNorth.MaxZ - chairFootprint.MinZ
+	wantX := FromMM(1500) - chairFootprint.MaxX
+	wantZ := FromMM(-3000) - chairFootprint.MinZ
 	if c.X != wantX || c.Z != wantZ {
 		t.Fatalf("stopped at (%d, %d), want the corner (%d, %d)", c.X, c.Z, wantX, wantZ)
+	}
+}
+
+func TestChairCanTravelTheWholeZ(t *testing.T) {
+	// Right along the top row, down through the middle column (it fits: the
+	// opening is 3 m and the chair 0.58 m), then right along the bottom row
+	// into the last cell.
+	s := holding(joined(1), 1, KeyRight, 200)
+	s = holding(s, 1, KeyDown, 200)
+	s = holding(s, 1, KeyRight, 200)
+	c := s.Chairs[0]
+	wantX := FromMM(4500) - chairFootprint.MaxX // right side of cell 1,2
+	wantZ := FromMM(3000) - chairFootprint.MaxZ // near wall
+	if c.X != wantX || c.Z != wantZ {
+		t.Fatalf("ended at (%d, %d), want the near right corner of cell 1,2 (%d, %d)", c.X, c.Z, wantX, wantZ)
 	}
 }
 
@@ -244,7 +284,7 @@ func TestTouchingIsNotOverlapping(t *testing.T) {
 }
 
 func TestOverlapsIsSymmetric(t *testing.T) {
-	rects := []Rect{wallEast, wallNorth, chairFootprint, chairFootprint.At(FromMM(2300), 0), {}}
+	rects := append(slices.Clone(walls), chairFootprint, chairFootprint.At(FromMM(1300), 0), Rect{})
 	for _, a := range rects {
 		for _, b := range rects {
 			if overlaps(a, b) != overlaps(b, a) {
@@ -312,10 +352,31 @@ func TestTakePressOnlyTakesTheAskedKey(t *testing.T) {
 	}
 }
 
+// ----------------------------------------------------------------- random walk
+
+// onTheFloor reports whether r lies entirely on the floor: inside the grid,
+// and overlapping no empty cell.
+func onTheFloor(r Rect) bool {
+	minX, _, minZ, _ := cellBoundsMM(0, 0)
+	_, maxX, _, maxZ := cellBoundsMM(len(levelRows)-1, len(levelRows[0])-1)
+	if r.MinX < FromMM(minX) || r.MaxX > FromMM(maxX) || r.MinZ < FromMM(minZ) || r.MaxZ > FromMM(maxZ) {
+		return false
+	}
+	for row := range len(levelRows) {
+		for col := range len(levelRows[row]) {
+			if !isFloor(row, col) && overlaps(r, rectMM(cellBoundsMM(row, col))) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // A long random walk: the held arrows change every 7 ticks for 20 000 ticks,
-// and after every tick the chair must be outside every wall and inside the
-// box. "Random" from a fixed seed, so the test does the same thing every run.
-func TestRandomWalkNeverEntersAWall(t *testing.T) {
+// and after every tick the chair must be outside every wall and on the floor
+// of the Z. "Random" from a fixed seed, so the test does the same thing every
+// run. This is the test that catches mistakes at the Z's inside corners.
+func TestRandomWalkStaysInsideTheZ(t *testing.T) {
 	s := joined(1)
 	seed := uint32(12345)
 	for i := 0; i < 20000; i++ {
@@ -333,8 +394,8 @@ func TestRandomWalkNeverEntersAWall(t *testing.T) {
 				t.Fatalf("tick %d: chair at (%d, %d) is inside a wall", i, c.X, c.Z)
 			}
 		}
-		if body.MinX < wallWest.MaxX || body.MaxX > wallEast.MinX || body.MinZ < wallNorth.MaxZ || body.MaxZ > wallSouth.MinZ {
-			t.Fatalf("tick %d: chair at (%d, %d) left the box", i, c.X, c.Z)
+		if !onTheFloor(body) {
+			t.Fatalf("tick %d: chair at (%d, %d) left the floor", i, c.X, c.Z)
 		}
 	}
 }
