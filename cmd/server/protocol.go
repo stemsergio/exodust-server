@@ -13,8 +13,11 @@ package main
 //
 // Server -> browser
 //
-//	{"type":"welcome","you":3,"tickRate":30}
-//	               once, after the token is accepted. "you" is your player number.
+//	{"type":"welcome","you":3,"tickRate":30,
+//	 "map":{"name":"Arena","cellMm":5000,"floor":["##.",".##"]}}
+//	               once, after the token is accepted. "you" is your player number;
+//	               "map" is the grid being played, for the browser to draw
+//	               (row 0 is the far side; "#" floor, "." empty).
 //	{"type":"snapshot","tick":1234,"chairs":[{"id":3,"x":-1.5,"z":0.25}]}
 //	               every tick: every chair, positions in metres.
 //
@@ -67,6 +70,15 @@ type welcomeMsg struct {
 	Type     string       `json:"type"`
 	You      sim.PlayerID `json:"you"`
 	TickRate int          `json:"tickRate"`
+	Map      mapMsg       `json:"map"`
+}
+
+// mapMsg is the map being played, for the browser to draw: the same grid the
+// server collides against, so what you see is what stops you.
+type mapMsg struct {
+	Name   string   `json:"name"`
+	CellMM int64    `json:"cellMm"`
+	Floor  []string `json:"floor"`
 }
 
 type chairMsg struct {
@@ -81,9 +93,14 @@ type snapshotMsg struct {
 	Chairs []chairMsg `json:"chairs"`
 }
 
-// encodeWelcome builds the welcome message for player id.
-func encodeWelcome(id sim.PlayerID) (string, error) {
-	b, err := json.Marshal(welcomeMsg{Type: "welcome", You: id, TickRate: sim.TickRate})
+// encodeWelcome builds the welcome message for player id, playing map m.
+func encodeWelcome(id sim.PlayerID, m playedMap) (string, error) {
+	b, err := json.Marshal(welcomeMsg{
+		Type:     "welcome",
+		You:      id,
+		TickRate: sim.TickRate,
+		Map:      mapMsg{Name: m.name, CellMM: m.level.CellMM(), Floor: m.level.Rows()},
+	})
 	return string(b), err
 }
 

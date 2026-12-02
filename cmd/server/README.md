@@ -1,6 +1,8 @@
 # cmd/server
 
 Entry point (`main.go`). Wraps `sim`:
+- At startup, loads the map to play from exodustWeb (`mapsource.go`): one HTTP request with the
+  shared key, then it stays in memory. Falls back to the built-in Tetris Z if that fails.
 - HTTP server with a WebSocket endpoint (`ws.go`). The first message must be the token from
   exodustWeb (`auth.go`).
 - One goroutine reads each connection and keeps the arrows that tab holds: an atomic value,

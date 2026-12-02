@@ -1,5 +1,6 @@
-// Package sim is the game as a pure function: Tick(state, inputs) -> state.
-// It does no I/O and reads no clock; the caller decides when a tick happens.
+// Package sim is the game as a pure function: Tick(level, state, inputs) ->
+// state. It does no I/O and reads no clock; the caller decides when a tick
+// happens, and which level (map) is played.
 package sim
 
 import (
@@ -75,11 +76,11 @@ type Input struct {
 	Pressed Keys // Hold: the keys that went down since the last tick, even if already released
 }
 
-// Tick advances the world by exactly one tick: first it applies the inputs,
-// in order, then it moves every chair, then it removes the chairs whose player
-// did not come back in time. The same state and the same inputs always give
-// the same result.
-func Tick(s State, inputs []Input) State {
+// Tick advances the world by exactly one tick on level lv: first it applies
+// the inputs, in order, then it moves every chair, then it removes the chairs
+// whose player did not come back in time. The same level, state and inputs
+// always give the same result.
+func Tick(lv *Level, s State, inputs []Input) State {
 	s.Counter++
 
 	// s is a copy of the caller's State, but a copied slice still points to
@@ -88,10 +89,10 @@ func Tick(s State, inputs []Input) State {
 	s.Chairs = slices.Clone(s.Chairs)
 
 	for _, in := range inputs {
-		s = apply(s, in)
+		s = apply(lv, s, in)
 	}
 	for i := range s.Chairs {
-		moveChair(&s.Chairs[i])
+		moveChair(lv, &s.Chairs[i])
 	}
 
 	// Chairs disconnected for ReconnectTicks or more are gone for good.
@@ -103,7 +104,7 @@ func Tick(s State, inputs []Input) State {
 }
 
 // apply records one input in the state.
-func apply(s State, in Input) State {
+func apply(lv *Level, s State, in Input) State {
 	// Chairs are sorted by player, so a binary search finds the player's chair
 	// (found is true, at index i) or the index where it would go.
 	i, found := slices.BinarySearchFunc(s.Chairs, in.Player, func(c Chair, p PlayerID) int {
@@ -118,7 +119,9 @@ func apply(s State, in Input) State {
 			s.Chairs[i].DisconnectedAt = 0
 			return s
 		}
-		spawn := spawnPoints[len(s.Chairs)%len(spawnPoints)]
+		// New chairs take turns over the floor cells, so players who join one
+		// after another don't start stacked on the same spot.
+		spawn := lv.spawns[len(s.Chairs)%len(lv.spawns)]
 		s.Chairs = slices.Insert(s.Chairs, i, Chair{Player: in.Player, X: spawn.X, Z: spawn.Z})
 	case Leave:
 		if found {

@@ -18,7 +18,12 @@ Each package can become its own repo later by moving the folder.
 - Tick rate: 30 Hz (configurable). All gameplay durations are expressed in ticks.
 - Players authenticate with the token issued by exodustWeb; the server only verifies it.
 - No database access. Persistent results go to exodustWeb over HTTP.
-- Config and secrets from environment variables (`Secrets/server.env` locally).
+- The map: made in exodustWeb's map editor. At startup the server asks exodustWeb for the active
+  one (`cmd/server/mapsource.go`); if that fails, it plays the built-in Tetris Z.
+- Config and secrets from environment variables (`Secrets/server.env` locally):
+  `GAME_TOKEN_SECRET`, `ALLOWED_ORIGINS`, `PORT` (default 8080), `EXODUST_WEB_URL` (e.g.
+  `https://localhost:7211`) and `GAME_SERVER_API_KEY` (the same key as exodustWeb's
+  `GameServer:ApiKey`).
 
 Physics spec, costs and progress: `PHYSICS.md`.
 

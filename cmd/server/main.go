@@ -23,6 +23,9 @@ func main() {
 		port = "8080"
 	}
 
+	// The map, before anyone can connect: every player is welcomed with it.
+	played := loadMap()
+
 	s := &server{
 		secret:  secret,
 		origins: strings.Split(os.Getenv("ALLOWED_ORIGINS"), ","),
@@ -41,13 +44,14 @@ func main() {
 		log.Fatal(http.ListenAndServe(":"+port, mux))
 	}()
 
-	s.run()
+	s.run(played)
 }
 
 // run is the only goroutine that touches the world state, the list of
 // connections and the table of players. Connections reach it through the join
-// and leave channels, and through each client's keys (see ws.go).
-func (s *server) run() {
+// and leave channels, and through each client's keys (see ws.go). The map
+// (played) never changes while it runs.
+func (s *server) run(played playedMap) {
 	state := sim.State{}
 	clients := map[*client]bool{}
 	players := map[string]sim.PlayerID{} // account (user id from the token) -> player number
@@ -84,7 +88,7 @@ func (s *server) run() {
 				}
 			}
 			clients[c] = true
-			if msg, err := encodeWelcome(id); err != nil {
+			if msg, err := encodeWelcome(id, played); err != nil {
 				log.Printf("welcome for player %d: %v", id, err)
 			} else {
 				trySend(c, msg) // queued before any snapshot, so the browser gets it first
@@ -109,7 +113,7 @@ func (s *server) run() {
 			inputs = appendHeldChanges(inputs, clients, held)
 
 			// 2. Advance the world exactly one tick.
-			state = sim.Tick(state, inputs)
+			state = sim.Tick(played.level, state, inputs)
 			inputs = inputs[:0]
 
 			// 3. Send the new world to every tab.

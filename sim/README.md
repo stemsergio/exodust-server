@@ -1,6 +1,6 @@
 # sim
 
-The game as a pure function: `Tick(state, inputs) -> state`.
+The game as a pure function: `Tick(level, state, inputs) -> state`.
 
 Rules:
 - Imports only the standard library and `physics`. Never network, DB or `cmd/`.
@@ -28,9 +28,12 @@ Today, before `physics` exists:
 - `buffer.go`: a press waits up to `BufferTicks` (200 ms) for an action to use it, once.
   Held = state (walk, block); press = event (attack, jump). Nothing uses presses yet.
 - `move.go`: held arrows → 2 m/s, no acceleration; rectangle (AABB) walls, axis by axis, so
-  chairs slide along walls. Chairs pass through each other: whether players collide is the
+  chairs slide along walls. Swept (continuous): each axis looks ahead for the nearest wall, so no
+  speed tunnels through one. Chairs pass through each other: whether players collide is the
   ghost rule's call (physics M5).
-- `world.go`: the level as a grid of 3 m cells (today the Tetris Z: `"##."`, `".##"`). Walls
-  and spawn points are derived from the grid; the Blender script
-  (`Assets/source/levels/tetromino-z`) builds the model from the same grid. Plus the chair's size.
+- `world.go`: the `Level`, built by `NewLevel` from a grid of rows (`"#"` floor, `"."` empty) made
+  in exodustWeb's map editor; up to 1 km per side. Walls and spawn points are derived from the
+  grid, and walls are kept per cell so `wallsNear` (the broadphase) only looks at the cells around
+  a chair. `DefaultLevel` is the Tetris Z, for when there is no map. Plus the chair's size.
+  The level is static: it lives outside `State`, and `Tick` only reads it.
 - `fixed.go`: only the fixed-point helpers the chair needs. The real math library is physics M0.
