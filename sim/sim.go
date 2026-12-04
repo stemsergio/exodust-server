@@ -37,7 +37,7 @@ const (
 //     (attacking, jumping): holding the key down does not repeat them.
 type Chair struct {
 	Player    PlayerID
-	X, Z      Fixed    // where its origin is on the floor
+	X, Y      Fixed    // where its origin is on the floor: X east, Y north (../COORDINATES.md)
 	Held      Keys     // keys its player holds now
 	LastPress [8]int64 // per key bit (KeyUp is 0): tick of its last unused press; 0 = none
 
@@ -122,7 +122,7 @@ func apply(lv *Level, s State, in Input) State {
 		// New chairs take turns over the floor cells, so players who join one
 		// after another don't start stacked on the same spot.
 		spawn := lv.spawns[len(s.Chairs)%len(lv.spawns)]
-		s.Chairs = slices.Insert(s.Chairs, i, Chair{Player: in.Player, X: spawn.X, Z: spawn.Z})
+		s.Chairs = slices.Insert(s.Chairs, i, Chair{Player: in.Player, X: spawn.X, Y: spawn.Y})
 	case Leave:
 		if found {
 			// The chair stays in the world. Nobody is holding its keys anymore,

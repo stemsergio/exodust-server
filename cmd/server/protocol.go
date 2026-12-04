@@ -17,14 +17,18 @@ package main
 //	 "map":{"name":"Arena","cellMm":5000,"floor":["##.",".##"]}}
 //	               once, after the token is accepted. "you" is your player number;
 //	               "map" is the grid being played, for the browser to draw
-//	               (row 0 is the far side; "#" floor, "." empty).
-//	{"type":"snapshot","tick":1234,"chairs":[{"id":3,"x":-1.5,"z":0.25}]}
-//	               every tick: every chair, positions in metres.
+//	               (row 0 is the north edge; "#" floor, "." empty).
+//	{"type":"snapshot","tick":1234,"chairs":[{"id":3,"x":-1.5,"y":0.25}]}
+//	               every tick: every chair, positions in metres; x east, y north
+//	               (../../COORDINATES.md).
 //
 // Closing codes (the WebSocket close frame), besides the standard ones:
 //
 //	4000           closeReplaced: the same account opened the game in another
-//	               tab, and only one tab per player may play.
+//	               tab, and only one tab per player may play. Don't reconnect.
+//	4001           closeMapChanged: the realm switched to another map (or a new
+//	               version of it). The new one is already running: reconnect.
+//	4002           closeFull: the instance has no room. Don't reconnect at once.
 
 import (
 	"encoding/json"
@@ -34,9 +38,12 @@ import (
 	"exodust/server/sim"
 )
 
-// closeReplaced closes a tab because the same account opened a newer one.
-// Codes 4000-4999 are free for each application to define.
-const closeReplaced websocket.StatusCode = 4000
+// Closing codes of our own; 4000-4999 are free for each application to define.
+const (
+	closeReplaced   websocket.StatusCode = 4000 // the same account opened a newer tab
+	closeMapChanged websocket.StatusCode = 4001 // the realm's map changed; the browser reconnects
+	closeFull       websocket.StatusCode = 4002 // the instance has no room
+)
 
 // inputMsg is what the browser sends when its held arrows change. The json
 // tags give each field's name in the JSON text.
@@ -84,7 +91,7 @@ type mapMsg struct {
 type chairMsg struct {
 	ID sim.PlayerID `json:"id"`
 	X  float64      `json:"x"`
-	Z  float64      `json:"z"`
+	Y  float64      `json:"y"`
 }
 
 type snapshotMsg struct {
@@ -112,7 +119,7 @@ func encodeSnapshot(state sim.State) (string, error) {
 		Chairs: make([]chairMsg, 0, len(state.Chairs)), // empty, not nil: JSON [] rather than null
 	}
 	for _, c := range state.Chairs {
-		msg.Chairs = append(msg.Chairs, chairMsg{ID: c.Player, X: metres(c.X), Z: metres(c.Z)})
+		msg.Chairs = append(msg.Chairs, chairMsg{ID: c.Player, X: metres(c.X), Y: metres(c.Y)})
 	}
 	b, err := json.Marshal(msg)
 	return string(b), err

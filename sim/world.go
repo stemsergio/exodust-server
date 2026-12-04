@@ -10,26 +10,24 @@ import (
 // editor and arrives here as a grid of square cells seen from above, one
 // string per row:
 //
-//	"##."      # = floor, . = empty. Row 0 is the far side (-Z),
-//	".##"      column 0 the left side (-X).
+//	"##."      # = floor, . = empty. Row 0 is the north edge,
+//	".##"      column 0 the west edge.
 //
+// Axes (../COORDINATES.md): X east, Y north, Z up; the floor is the X/Y plane.
 // With 5 m cells and the grid centred on the origin, that grid is the Z of
 // Tetris:
 //
 //	x =    -7.5        -2.5        2.5        7.5
-//	z = -5    +----------+----------+
-//	          | cell 0,0 | cell 0,1 |
-//	z =  0    +----------+          +----------+
+//	y = +5    +----------+----------+                   north
+//	          | cell 0,0 | cell 0,1 |                     ^
+//	y =  0    +----------+          +----------+          |
 //	                     | cell 1,1 | cell 1,2 |
-//	z = +5               +----------+----------+
+//	y = -5               +----------+----------+
 //
 // Walls are not stored anywhere: NewLevel puts one along every side of a
 // floor cell that faces an empty cell or the edge of the grid. The browser
 // derives the same walls to draw them (wwwroot/game/level.js in exodustWeb),
 // but only these ones stop chairs.
-//
-// Axes as in Three.js and glTF: X to the right, Z towards the camera, Y up
-// (unused: everything stays on the floor).
 
 const (
 	// MaxSideMM is the longest a map side may be: 1 km.
@@ -40,12 +38,12 @@ const (
 	wallMM = 50
 )
 
-// Level is the map being played. It never changes while the server runs, so
-// it lives outside State: Tick only reads it, and every tick shares the same one.
+// Level is the map being played. It never changes while it is played, so it
+// lives outside State: Tick only reads it, and every tick shares the same one.
 type Level struct {
 	rows   []string // the grid as received; never modified
-	width  int      // cells per row (along X)
-	depth  int      // number of rows (along Z)
+	width  int      // cells per row (west to east)
+	depth  int      // number of rows (north to south)
 	cellMM int64    // side of one cell, in mm
 
 	// walls[row*width+col] are the walls along the sides of that floor cell
@@ -54,17 +52,33 @@ type Level struct {
 	// wallsNear.
 	walls [][]Rect
 
+	// noCollisions: chairs pass through the walls above, and only edges (four
+	// walls around the whole grid) stop them, so they can't leave the map.
+	noCollisions bool
+	edges        []Rect
+
 	spawns []point // the centre of every floor cell, in reading order
 }
 
 // point is a position on the floor.
-type point struct{ X, Z Fixed }
+type point struct{ X, Y Fixed }
 
-// NewLevel builds a level from rows of '#' (floor) and '.' (empty) and the
-// side of one cell in mm. A malformed or oversized grid gives an error, never
-// a half-built level: the map comes from outside this program, so it is
-// checked like any other input.
-func NewLevel(rows []string, cellMM int64) (*Level, error) {
+// LevelConfig is everything a level is built from.
+type LevelConfig struct {
+	Rows   []string // the grid: '#' floor, '.' empty; row 0 north, column 0 west
+	CellMM int64    // side of one cell, in mm
+
+	// NoCollisions lets chairs pass through walls (never past the edge of the
+	// map). Its zero value, false, keeps collisions on: forgetting to set it
+	// can't switch the walls off by accident.
+	NoCollisions bool
+}
+
+// NewLevel builds a level from cfg. A malformed or oversized grid gives an
+// error, never a half-built level: the map comes from outside this program,
+// so it is checked like any other input.
+func NewLevel(cfg LevelConfig) (*Level, error) {
+	rows, cellMM := cfg.Rows, cfg.CellMM
 	if len(rows) == 0 || len(rows[0]) == 0 {
 		return nil, errors.New("the grid is empty")
 	}
@@ -96,12 +110,13 @@ func NewLevel(rows []string, cellMM int64) (*Level, error) {
 	}
 
 	lv := &Level{
-		rows:   slices.Clone(rows), // our own copy: the caller can't change the level afterwards
-		width:  width,
-		depth:  depth,
-		cellMM: cellMM,
-		walls:  make([][]Rect, width*depth),
-		spawns: make([]point, 0, floors),
+		rows:         slices.Clone(rows), // our own copy: the caller can't change the level afterwards
+		width:        width,
+		depth:        depth,
+		cellMM:       cellMM,
+		walls:        make([][]Rect, width*depth),
+		noCollisions: cfg.NoCollisions,
+		spawns:       make([]point, 0, floors),
 	}
 	for row := range depth {
 		for col := range width {
@@ -111,18 +126,33 @@ func NewLevel(rows []string, cellMM int64) (*Level, error) {
 			}
 		}
 	}
+
+	// The edges: a wall just outside each side of the grid's rectangle, the
+	// north and south ones long enough to close the corners.
+	west, north := lv.westMM(), lv.northMM()
+	east := west + int64(width)*cellMM
+	south := north - int64(depth)*cellMM
+	lv.edges = []Rect{
+		rectMM(west-wallMM, east+wallMM, north, north+wallMM), // north
+		rectMM(west-wallMM, east+wallMM, south-wallMM, south), // south
+		rectMM(west-wallMM, west, south, north),               // west
+		rectMM(east, east+wallMM, south, north),               // east
+	}
 	return lv, nil
 }
 
-// DefaultLevel is the Tetris Z with 5 m cells: what the server plays when
-// exodustWeb has no active map or can't be reached.
+// DefaultLevel is the Tetris Z with 5 m cells, collisions on: what the server
+// plays when exodustWeb has no map for it or can't be reached.
 func DefaultLevel() *Level {
-	lv, err := NewLevel([]string{"##.", ".##"}, 5000)
+	lv, err := NewLevel(LevelConfig{Rows: []string{"##.", ".##"}, CellMM: 5000})
 	if err != nil {
 		panic(err) // the grid above is wrong: a bug in this file, not bad input
 	}
 	return lv
 }
+
+// Collisions reports whether walls stop chairs on this level.
+func (lv *Level) Collisions() bool { return !lv.noCollisions }
 
 // Rows returns the grid, for sending it to the browsers. It is a copy, so the
 // level stays as it is whatever the caller does with it.
@@ -137,22 +167,23 @@ func (lv *Level) isFloor(row, col int) bool {
 	return row >= 0 && row < lv.depth && col >= 0 && col < lv.width && lv.rows[row][col] == '#'
 }
 
-// leftMM and farMM are the grid's left (-X) and far (-Z) edges, in mm. The
-// grid is centred on the origin: 3 cells of 5 m span x = -7.5 m to +7.5 m.
-func (lv *Level) leftMM() int64 { return -int64(lv.width) * lv.cellMM / 2 }
-func (lv *Level) farMM() int64  { return -int64(lv.depth) * lv.cellMM / 2 }
+// westMM and northMM are the grid's west and north edges, in mm. The grid is
+// centred on the origin: 3 cells of 5 m span x = -7.5 m to +7.5 m.
+func (lv *Level) westMM() int64  { return -int64(lv.width) * lv.cellMM / 2 }
+func (lv *Level) northMM() int64 { return int64(lv.depth) * lv.cellMM / 2 }
 
-// cellBoundsMM returns the floor of cell (row, col), in mm.
-func (lv *Level) cellBoundsMM(row, col int) (minX, maxX, minZ, maxZ int64) {
-	minX = lv.leftMM() + int64(col)*lv.cellMM
-	minZ = lv.farMM() + int64(row)*lv.cellMM
-	return minX, minX + lv.cellMM, minZ, minZ + lv.cellMM
+// cellBoundsMM returns the floor of cell (row, col), in mm. Rows count from
+// the north edge down, so a higher row number means a smaller y.
+func (lv *Level) cellBoundsMM(row, col int) (minX, maxX, minY, maxY int64) {
+	minX = lv.westMM() + int64(col)*lv.cellMM
+	maxY = lv.northMM() - int64(row)*lv.cellMM
+	return minX, minX + lv.cellMM, maxY - lv.cellMM, maxY
 }
 
 // centreOfCell returns the middle of cell (row, col).
 func (lv *Level) centreOfCell(row, col int) point {
-	minX, _, minZ, _ := lv.cellBoundsMM(row, col)
-	return point{X: FromMM(minX + lv.cellMM/2), Z: FromMM(minZ + lv.cellMM/2)}
+	minX, _, minY, _ := lv.cellBoundsMM(row, col)
+	return point{X: FromMM(minX + lv.cellMM/2), Y: FromMM(minY + lv.cellMM/2)}
 }
 
 // wallsOfCell puts a wall wallMM thick, just outside the floor, along every
@@ -165,19 +196,19 @@ func (lv *Level) centreOfCell(row, col int) point {
 // matters for collisions: to reach a corner, a chair has to touch one of its
 // two walls first. (The browser fills the notches, for looks.)
 func (lv *Level) wallsOfCell(row, col int) []Rect {
-	minX, maxX, minZ, maxZ := lv.cellBoundsMM(row, col)
+	minX, maxX, minY, maxY := lv.cellBoundsMM(row, col)
 	var walls []Rect
-	if !lv.isFloor(row-1, col) { // far side (-Z)
-		walls = append(walls, rectMM(minX, maxX, minZ-wallMM, minZ))
+	if !lv.isFloor(row-1, col) { // north side
+		walls = append(walls, rectMM(minX, maxX, maxY, maxY+wallMM))
 	}
-	if !lv.isFloor(row+1, col) { // near side (+Z)
-		walls = append(walls, rectMM(minX, maxX, maxZ, maxZ+wallMM))
+	if !lv.isFloor(row+1, col) { // south side
+		walls = append(walls, rectMM(minX, maxX, minY-wallMM, minY))
 	}
-	if !lv.isFloor(row, col-1) { // left side (-X)
-		walls = append(walls, rectMM(minX-wallMM, minX, minZ, maxZ))
+	if !lv.isFloor(row, col-1) { // west side
+		walls = append(walls, rectMM(minX-wallMM, minX, minY, maxY))
 	}
-	if !lv.isFloor(row, col+1) { // right side (+X)
-		walls = append(walls, rectMM(maxX, maxX+wallMM, minZ, maxZ))
+	if !lv.isFloor(row, col+1) { // east side
+		walls = append(walls, rectMM(maxX, maxX+wallMM, minY, maxY))
 	}
 	return walls
 }
@@ -196,12 +227,17 @@ func (lv *Level) wallsOfCell(row, col int) []Rect {
 // (moveAndCollide). Here the grid itself does the job; the physics engine will
 // need a general one (PHYSICS.md: hashed grid).
 func (lv *Level) wallsNear(r Rect, buf []Rect) []Rect {
+	if lv.noCollisions {
+		return append(buf, lv.edges...) // only the edge of the map stops chairs
+	}
 	margin := FromMM(wallMM)
-	left, far := FromMM(lv.leftMM()), FromMM(lv.farMM())
-	col0 := lv.cellIndex(r.MinX-margin-left, lv.width)
-	col1 := lv.cellIndex(r.MaxX+margin-left, lv.width)
-	row0 := lv.cellIndex(r.MinZ-margin-far, lv.depth)
-	row1 := lv.cellIndex(r.MaxZ+margin-far, lv.depth)
+	west, north := FromMM(lv.westMM()), FromMM(lv.northMM())
+	// Columns count from the west edge eastwards (+X); rows from the north
+	// edge southwards (-Y), so the north side of r gives the first row.
+	col0 := lv.cellIndex(r.MinX-margin-west, lv.width)
+	col1 := lv.cellIndex(r.MaxX+margin-west, lv.width)
+	row0 := lv.cellIndex(north-(r.MaxY+margin), lv.depth)
+	row1 := lv.cellIndex(north-(r.MinY-margin), lv.depth)
 	for row := row0; row <= row1; row++ {
 		for col := col0; col <= col1; col++ {
 			buf = append(buf, lv.walls[row*lv.width+col]...)
@@ -226,30 +262,32 @@ func (lv *Level) cellIndex(d Fixed, count int) int {
 // ----------------------------------------------------------------- rectangles
 
 // Rect is a rectangle on the floor seen from above, with its sides along X
-// and Z: an "axis-aligned bounding box" (AABB), the simplest collision shape.
+// (east) and Y (north): an "axis-aligned bounding box" (AABB), the simplest
+// collision shape.
 type Rect struct {
-	MinX, MaxX, MinZ, MaxZ Fixed
+	MinX, MaxX, MinY, MaxY Fixed
 }
 
-// At returns r moved so that its origin stands at (x, z). r is a body's
+// At returns r moved so that its origin stands at (x, y). r is a body's
 // rectangle measured from the body's own origin; the result is the rectangle
 // it covers in the world.
-func (r Rect) At(x, z Fixed) Rect {
-	return Rect{MinX: x + r.MinX, MaxX: x + r.MaxX, MinZ: z + r.MinZ, MaxZ: z + r.MaxZ}
+func (r Rect) At(x, y Fixed) Rect {
+	return Rect{MinX: x + r.MinX, MaxX: x + r.MaxX, MinY: y + r.MinY, MaxY: y + r.MaxY}
 }
 
 // rectMM builds a Rect from millimetres.
-func rectMM(minX, maxX, minZ, maxZ int64) Rect {
-	return Rect{MinX: FromMM(minX), MaxX: FromMM(maxX), MinZ: FromMM(minZ), MaxZ: FromMM(maxZ)}
+func rectMM(minX, maxX, minY, maxY int64) Rect {
+	return Rect{MinX: FromMM(minX), MaxX: FromMM(maxX), MinY: FromMM(minY), MaxY: FromMM(maxY)}
 }
 
 // ----------------------------------------------------------------- the chair
 
 // chairFootprint is the rectangle the chair's legs, seat and backrest cover,
 // measured from its origin (the middle of the chair, on the floor). Taken from
-// garden-chair.glb and rounded out to whole millimetres. The backrest leans
-// back, so the chair reaches further behind it (-Z) than in front.
-var chairFootprint = Rect{MinX: FromMM(-288), MaxX: FromMM(288), MinZ: FromMM(-363), MaxZ: FromMM(240)}
+// garden-chair.glb and rounded out to whole millimetres. The chair faces south
+// (towards the camera) and its backrest leans back, so it reaches further
+// north (+Y, 363 mm) than south (-Y, 240 mm).
+var chairFootprint = Rect{MinX: FromMM(-288), MaxX: FromMM(288), MinY: FromMM(-240), MaxY: FromMM(363)}
 
 // Chair speed: 2 m/s, stored per tick because sim counts ticks, not seconds.
 var (

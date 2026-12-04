@@ -1,5 +1,9 @@
 # physics
 
+> **Authorship** (marked by Claude on 2026-12-04): text and decisions by Alguien. Since 2026-12-04,
+> Claude writes the engine (Sergio's decision); folder and package become `physics`, with "Isaac"
+> as the engine's name (Claude's recommendation, accepted by Sergio). To be applied in plan step 2.
+
 Generic, deterministic 3D physics for the server. **Knows nothing about Exodust**:
 no players, no damage, no ghosts. Could be reused in another game or published as-is.
 

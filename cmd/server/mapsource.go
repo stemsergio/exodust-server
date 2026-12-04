@@ -1,22 +1,32 @@
 package main
 
-// Loading the map this server plays.
+// Loading and watching the map this server's realm plays.
 //
-// Maps are made in exodustWeb's map editor and live in its database. This
-// server never reads that database: it asks exodustWeb for the active map over
-// HTTP, once, when it starts, and keeps it in memory. To play another map,
-// activate it in the editor and restart this server.
+// Maps are made in exodustWeb's map editor and live in its database; which
+// one each realm plays is chosen in its Server page. This server never reads
+// that database: it asks exodustWeb over HTTP, once when it starts and then
+// every mapCheckEvery, and keeps the map in memory.
 //
-// The request carries the key both programs share, so only this server can
+// Every request carries the key both programs share, so only this server can
 // read maps through that address:
 //
-//	GET {EXODUST_WEB_URL}/internal/maps/active
+//	GET {EXODUST_WEB_URL}/internal/realms/{REALM_ID}/world-map
 //	X-Game-Server-Key: {GAME_SERVER_API_KEY}
+//	If-None-Match: "realm1-map7-rev3"      (from the second request on)
 //
-// The answer (exodustWeb: InternalMapsController; "document" is MapDocument.cs):
+// exodustWeb (InternalMapsController; "document" is MapDocument.cs) answers:
 //
-//	{"id":1,"name":"Arena","revision":4,
-//	 "document":{"schemaVersion":1,"cellSizeMm":5000,"width":3,"depth":2,"floor":["##.",".##"]}}
+//	200 + ETag: "realm1-map7-rev3"
+//	    {"id":7,"name":"Arena","revision":3,
+//	     "document":{"schemaVersion":1,"cellSizeMm":5000,"width":3,"depth":2,
+//	                 "floor":["##.",".##"],"maxPlayers":100,"collisions":true}}
+//	304 when If-None-Match already names the current version: nothing changed,
+//	    no body. That is the usual answer, so asking every few seconds is cheap.
+//	404 when the realm has no world map.
+//
+// An ETag is HTTP's version label for a resource: a quoted string that changes
+// whenever the resource does. Here it changes when another map is chosen, or
+// when the same map is saved again (its revision goes up).
 
 import (
 	"encoding/json"
@@ -25,16 +35,29 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"exodust/server/sim"
 )
 
-// supportedSchemaVersion is the map document version this server understands.
-// A newer one means exodustWeb changed the format: update this file first.
-const supportedSchemaVersion = 1
+const (
+	// supportedSchemaVersion is the map document version this server reads.
+	// A newer one means exodustWeb changed the format: update this file first.
+	supportedSchemaVersion = 1
+
+	// defaultMaxPlayers is how many players an instance holds when its map
+	// doesn't say (maps saved before the setting existed, and the built-in Z).
+	defaultMaxPlayers = 100
+
+	// mapCheckEvery is how often the server asks exodustWeb whether the map
+	// changed: the longest a change takes to reach the players.
+	mapCheckEvery = 5 * time.Second
+)
+
+// errNoWorldMap: exodustWeb answered, and the realm has no world map.
+// Different from "couldn't ask": that keeps the current map.
+var errNoWorldMap = errors.New("exodustWeb has no world map for this realm")
 
 // mapDocument mirrors MapDocument.cs in exodustWeb. Fields this server does not
 // use yet (objects, conditions...) are simply skipped by the JSON decoder.
@@ -44,86 +67,200 @@ type mapDocument struct {
 	Width         int      `json:"width"`
 	Depth         int      `json:"depth"`
 	Floor         []string `json:"floor"`
+
+	// Settings added later. Pointers tell a missing field (nil: use the
+	// default) apart from a real 0 or false.
+	MaxPlayers *int  `json:"maxPlayers"`
+	Collisions *bool `json:"collisions"`
 }
 
-// activeMapResponse is exodustWeb's whole answer.
-type activeMapResponse struct {
+// worldMapResponse is exodustWeb's whole answer.
+type worldMapResponse struct {
 	ID       int         `json:"id"`
 	Name     string      `json:"name"`
 	Revision int         `json:"revision"`
 	Document mapDocument `json:"document"`
 }
 
-// playedMap is the map this server plays.
+// playedMap is a map ready to play: its level and its settings.
 type playedMap struct {
-	id       int // exodustWeb's id for it; 0 for the built-in map
-	name     string
-	revision int
-	level    *sim.Level
+	id         int    // exodustWeb's id for it; 0 for the built-in Z
+	name       string
+	revision   int
+	etag       string // exodustWeb's version label (see the top of this file); "" for the built-in Z
+	maxPlayers int    // how many players one instance of it holds
+	level      *sim.Level
 }
 
-// loadMap asks exodustWeb for the active map. If that fails for any reason
-// (not configured, exodustWeb down, no active map, a broken map) it logs why
-// and falls back to the built-in Z, so the server always starts.
-func loadMap() playedMap {
-	m, err := fetchActiveMap(os.Getenv("EXODUST_WEB_URL"), os.Getenv("GAME_SERVER_API_KEY"))
-	if err != nil {
-		log.Printf("map: %v; playing the built-in Z instead", err)
-		return playedMap{name: "Z", level: sim.DefaultLevel()}
+// builtInMap is the Tetris Z, played when exodustWeb has no map for us.
+func builtInMap() playedMap {
+	return playedMap{name: "Z", maxPlayers: defaultMaxPlayers, level: sim.DefaultLevel()}
+}
+
+func (m playedMap) builtIn() bool { return m.id == 0 }
+
+// mapSource asks exodustWeb for the world map of one realm.
+type mapSource struct {
+	baseURL string
+	key     string
+	realmID int
+	client  *http.Client
+}
+
+func newMapSource(baseURL, key string, realmID int) mapSource {
+	return mapSource{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		key:     key,
+		realmID: realmID,
+		client:  &http.Client{Timeout: 10 * time.Second},
 	}
-	log.Printf("map: playing %q (id %d, revision %d)", m.name, m.id, m.revision)
+}
+
+func (src mapSource) configured() bool { return src.baseURL != "" && src.key != "" }
+
+// load gets the map to start with. If that fails for any reason (not
+// configured, exodustWeb down, no world map, a broken map) it says why and
+// returns the built-in Z, so the server always starts.
+func (src mapSource) load() playedMap {
+	if !src.configured() {
+		log.Print("map: EXODUST_WEB_URL or GAME_SERVER_API_KEY is not set; playing the built-in Z, and maps chosen in exodustWeb won't be noticed")
+		return builtInMap()
+	}
+	m, _, err := src.fetch("")
+	if err != nil {
+		log.Printf("map: %v; playing the built-in Z for now (asking again every %s)", err, mapCheckEvery)
+		return builtInMap()
+	}
+	log.Printf("map: realm %d plays %q (id %d, revision %d)", src.realmID, m.name, m.id, m.revision)
 	return m
 }
 
-// fetchActiveMap does the request and checks the answer like any input from
-// outside: the right status, the right version, a grid that NewLevel accepts.
-func fetchActiveMap(baseURL, key string) (playedMap, error) {
-	if baseURL == "" || key == "" {
-		return playedMap{}, errors.New("EXODUST_WEB_URL or GAME_SERVER_API_KEY is not set")
-	}
-	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(baseURL, "/")+"/internal/maps/active", nil)
-	if err != nil {
-		return playedMap{}, err
-	}
-	req.Header.Set("X-Game-Server-Key", key)
+// watch asks exodustWeb every mapCheckEvery whether the realm's map changed,
+// and when it did, makes the realm swap its open world for the new map. It
+// runs for as long as the server does, in its own goroutine. current is the
+// map the realm is playing now.
+func (src mapSource) watch(r *realm, current playedMap) {
+	ticker := time.NewTicker(mapCheckEvery)
+	defer ticker.Stop()
+	lastProblem := "" // so a long outage is logged once, not every few seconds
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	for range ticker.C {
+		fetched, unchanged, err := src.fetch(current.etag)
+		next, change := nextMap(current, fetched, unchanged, err)
+		switch {
+		case change:
+			log.Printf("map: realm %d switches to %q (id %d, revision %d); everyone reconnects", src.realmID, next.name, next.id, next.revision)
+			r.replace(next)
+			lastProblem = ""
+		case err != nil && err.Error() != lastProblem:
+			log.Printf("map: %v; still playing %q", err, current.name)
+			lastProblem = err.Error()
+		case err == nil:
+			lastProblem = ""
+		}
+		current = next
+	}
+}
+
+// nextMap decides, after a check, which map the realm plays from now on, and
+// whether that means replacing its open world (change). Kept apart from watch
+// so the decision can be tested without servers or timers.
+func nextMap(current, fetched playedMap, unchanged bool, err error) (next playedMap, change bool) {
+	switch {
+	case errors.Is(err, errNoWorldMap):
+		// exodustWeb says there is no map: play the built-in Z (once).
+		if current.builtIn() {
+			return current, false
+		}
+		return builtInMap(), true
+	case err != nil, unchanged:
+		// Couldn't ask (exodustWeb restarting, network...), or nothing
+		// changed: keep playing. An outage must not kick everyone.
+		return current, false
+	case fetched.id == current.id && fetched.revision == current.revision:
+		// The same version under a new label: nothing to reload.
+		current.etag = fetched.etag
+		return current, false
+	default:
+		return fetched, true
+	}
+}
+
+// fetch asks exodustWeb for the realm's world map. With etag set, exodustWeb
+// answers 304 if the map is still that version, and fetch reports unchanged.
+// The answer is checked like any input from outside: the right status, the
+// right version, settings in range, a grid that sim.NewLevel accepts.
+func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error) {
+	if !src.configured() {
+		return playedMap{}, false, errors.New("EXODUST_WEB_URL or GAME_SERVER_API_KEY is not set")
+	}
+	url := fmt.Sprintf("%s/internal/realms/%d/world-map", src.baseURL, src.realmID)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return playedMap{}, fmt.Errorf("asking exodustWeb: %w", err)
+		return playedMap{}, false, err
+	}
+	req.Header.Set("X-Game-Server-Key", src.key)
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+
+	resp, err := src.client.Do(req)
+	if err != nil {
+		return playedMap{}, false, fmt.Errorf("asking exodustWeb: %w", err)
 	}
 	defer resp.Body.Close()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
+	case http.StatusNotModified:
+		return playedMap{}, true, nil
 	case http.StatusNotFound:
-		return playedMap{}, errors.New("exodustWeb has no active map")
+		return playedMap{}, false, errNoWorldMap
 	case http.StatusUnauthorized:
-		return playedMap{}, errors.New("exodustWeb refused the key: GAME_SERVER_API_KEY differs from its GameServer:ApiKey")
+		return playedMap{}, false, errors.New("exodustWeb refused the key: GAME_SERVER_API_KEY differs from its GameServer:ApiKey")
 	case http.StatusServiceUnavailable:
-		return playedMap{}, errors.New("exodustWeb has no GameServer:ApiKey configured")
+		return playedMap{}, false, errors.New("exodustWeb has no GameServer:ApiKey configured")
 	default:
-		return playedMap{}, fmt.Errorf("exodustWeb answered %s", resp.Status)
+		return playedMap{}, false, fmt.Errorf("exodustWeb answered %s", resp.Status)
 	}
 
-	var answer activeMapResponse
+	var answer worldMapResponse
 	// A 1 km map is about 40 KB of JSON; 16 MB is a generous ceiling that
 	// stops a broken answer from eating all the memory.
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&answer); err != nil {
-		return playedMap{}, fmt.Errorf("reading the map: %w", err)
+		return playedMap{}, false, fmt.Errorf("reading the map: %w", err)
 	}
+	m, err = answer.toPlayedMap()
+	if err != nil {
+		return playedMap{}, false, err
+	}
+	m.etag = resp.Header.Get("ETag")
+	return m, false, nil
+}
 
-	doc := answer.Document
+// toPlayedMap checks exodustWeb's answer and builds the map to play.
+func (a worldMapResponse) toPlayedMap() (playedMap, error) {
+	doc := a.Document
 	if doc.SchemaVersion != supportedSchemaVersion {
 		return playedMap{}, fmt.Errorf("map %q has document version %d; this server reads version %d",
-			answer.Name, doc.SchemaVersion, supportedSchemaVersion)
+			a.Name, doc.SchemaVersion, supportedSchemaVersion)
 	}
 	if len(doc.Floor) != doc.Depth || len(doc.Floor) == 0 || len(doc.Floor[0]) != doc.Width {
-		return playedMap{}, fmt.Errorf("map %q says it is %d x %d cells, but its floor isn't", answer.Name, doc.Width, doc.Depth)
+		return playedMap{}, fmt.Errorf("map %q says it is %d x %d cells, but its floor isn't", a.Name, doc.Width, doc.Depth)
 	}
-	level, err := sim.NewLevel(doc.Floor, doc.CellSizeMM)
+
+	maxPlayers := defaultMaxPlayers
+	if doc.MaxPlayers != nil {
+		maxPlayers = *doc.MaxPlayers
+	}
+	if maxPlayers < 1 {
+		return playedMap{}, fmt.Errorf("map %q holds %d players; it must hold at least 1", a.Name, maxPlayers)
+	}
+	collisions := doc.Collisions == nil || *doc.Collisions // missing: on
+
+	level, err := sim.NewLevel(sim.LevelConfig{Rows: doc.Floor, CellMM: doc.CellSizeMM, NoCollisions: !collisions})
 	if err != nil {
-		return playedMap{}, fmt.Errorf("map %q: %w", answer.Name, err)
+		return playedMap{}, fmt.Errorf("map %q: %w", a.Name, err)
 	}
-	return playedMap{id: answer.ID, name: answer.Name, revision: answer.Revision, level: level}, nil
+	return playedMap{id: a.ID, name: a.Name, revision: a.Revision, maxPlayers: maxPlayers, level: level}, nil
 }

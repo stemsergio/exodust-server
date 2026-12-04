@@ -1,5 +1,11 @@
 # sim
 
+> **Authorship** (marked by Claude on 2026-12-04; "Alguien" = not known yet, to ask Sergio)
+> - Original text (rules, what sim owns, order per tick): Alguien.
+> - "Today, before `physics` exists": Claude, 2026-11-26 to 2026-12-03. The choices in it are
+>   Claude's unless marked: one chair per account and auto-reconnect window (Sergio), grid maps from
+>   the editor (Sergio), stopgap movement and collisions (Claude, to be replaced by Isaac).
+
 The game as a pure function: `Tick(level, state, inputs) -> state`.
 
 Rules:
@@ -31,8 +37,9 @@ Today, before `physics` exists:
   chairs slide along walls. Swept (continuous): each axis looks ahead for the nearest wall, so no
   speed tunnels through one. Chairs pass through each other: whether players collide is the
   ghost rule's call (physics M5).
-- `world.go`: the `Level`, built by `NewLevel` from a grid of rows (`"#"` floor, `"."` empty) made
-  in exodustWeb's map editor; up to 1 km per side. Walls and spawn points are derived from the
+- `world.go`: the `Level`, built by `NewLevel(LevelConfig{...})` from a grid of rows (`"#"` floor,
+  `"."` empty) made in exodustWeb's map editor; up to 1 km per side. `NoCollisions` makes chairs
+  pass through walls, stopped only by the edge of the grid. Walls and spawn points are derived from the
   grid, and walls are kept per cell so `wallsNear` (the broadphase) only looks at the cells around
   a chair. `DefaultLevel` is the Tetris Z, for when there is no map. Plus the chair's size.
   The level is static: it lives outside `State`, and `Tick` only reads it.

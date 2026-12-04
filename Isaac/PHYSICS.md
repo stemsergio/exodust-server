@@ -1,5 +1,15 @@
 # Exodust — Physics spec
 
+> **Authorship** (marked by Claude on 2026-12-04; "Alguien" = not known yet, to ask Sergio)
+> - Text: Claude, in an earlier session (Sergio confirmed on 2026-12-04 that he did not write it).
+> - The list of topics it reviews: Alguien. The text answers someone's list: the **Off** notes,
+>   "what you called 'peso × velocidad'", "your question about trees".
+> - Decisions in the tables (conventions, milestones, what to skip): Alguien.
+> - Edited by Claude on 2026-12-03: the "Axes" row (Sergio's decision: Z up, X east, Y north).
+> - Pending, decided by Sergio on 2026-12-04 on Claude's proposals: Claude writes the engine; up to
+>   1024 players per instance; `uint32` angles and Q30 directions; the broadphase grid moves to
+>   X/Y. To be applied in plan step 1.
+
 What the server simulates, in what order to build it, what it costs, and what we skip.
 Lives next to the code it describes: the generic engine in `Server/physics`, the game-specific
 parts (ghost filter, impact damage, kill attribution) in `Server/sim`. Update the status column
@@ -20,7 +30,7 @@ Last updated: 2026-10-08
 
 | Item | Decision |
 |---|---|
-| Axes | Right-handed, **Y up** (same as Three.js and glTF). Gravity points to −Y. |
+| Axes | Right-handed, **Z up**: X east, Y north (same as Blender). Gravity points to −Z. Three.js/glTF are Y-up: the browser converts when drawing. Details and angles: `../COORDINATES.md`. |
 | Units in design data | SI: m, s, kg, m/s, m/s², N, N·s. Designers write "walk speed 6 m/s". |
 | Units inside `sim` | Position in m. Velocity in **m per tick**. Acceleration in **m per tick²**. Time in ticks. Converted once when data loads (6 m/s → 0.2 m/tick). |
 | Tick | 30 Hz fixed, dt = 1/30 s. Budget: 33.3 ms per tick for **all** systems, not only physics. |
