@@ -44,8 +44,10 @@
 //	  "you" is your player number: the entity whose player is "you" is yours.
 //	  "snapshotRate" is how many snapshots come per second. "map" is the grid
 //	  being played, for drawing (row 0 is the north edge; "#" floor, "."
-//	  empty); "prefabs" says which model draws each prefab
-//	  (wwwroot/game/assets/<model>.glb; "" for a prefab nobody sees).
+//	  empty); "prefabs" says what each prefab is drawn as: a model name, never
+//	  a file ("" for a prefab nobody sees). Which file draws a name, its
+//	  version and its detail are each client's business (the browser's list:
+//	  exodustWeb's wwwroot/game/assets/models.json).
 //	Snapshot, binary, snapshotRate times per second (snapshot.go): what
 //	  changed near your Character since the snapshot before. A keyframe (the
 //	  first one, or after one had to be dropped) carries everything near it.
@@ -111,9 +113,10 @@ type Map struct {
 	Floor  []string `json:"floor"`
 }
 
-// Prefab tells a client how to draw one prefab.
+// Prefab tells a client what one prefab is drawn as. Snapshots name prefabs
+// by ID alone, so these names travel once per connection, here.
 type Prefab struct {
 	ID    uint16 `json:"id"`
 	Name  string `json:"name"`
-	Model string `json:"model"`
+	Model string `json:"model"` // a model name, such as "keshin-chibi"; the client picks the file
 }

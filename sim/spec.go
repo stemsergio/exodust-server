@@ -88,9 +88,9 @@ type ColliderSpec struct {
 	Active, Zone     bool
 }
 
-// VisualSpec is what the browsers draw.
+// VisualSpec is how clients draw its entities.
 type VisualSpec struct {
-	Model   string // wwwroot/game/assets/<Model>.glb in exodustWeb
+	Model   string // what they draw them as, by name; each client picks the file
 	Visible bool
 }
 
@@ -269,8 +269,8 @@ func (ps PrefabSpec) build() (Prefab, error) {
 		p.Control = &Control{}
 	}
 	if ps.Visual != nil {
-		// The model becomes part of an address in the browser
-		// (wwwroot/game/assets/<model>.glb): nothing but a name gets in.
+		// A model is a name, never a path or a file: each client looks it
+		// up in its own list. Nothing but a name gets in.
 		if !isName(ps.Visual.Model) {
 			return Prefab{}, fmt.Errorf("visual: the model %q is not a name", ps.Visual.Model)
 		}

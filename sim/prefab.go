@@ -20,7 +20,7 @@ type PrefabID uint16
 // runs, so unlike components they may hold strings and pointers.
 type Prefab struct {
 	Name  string // what designers and maps call it, e.g. "character"
-	Model string // what the browsers draw: wwwroot/game/assets/<Model>.glb in exodustWeb; "" without a Visual
+	Model string // what clients draw it as, by name ("keshin-chibi"), never a file; "" without a Visual
 
 	// The components its entities get, with their starting values; nil: they
 	// don't get that component. Every entity also gets a Transform, set where

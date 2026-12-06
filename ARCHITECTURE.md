@@ -8,7 +8,8 @@
 >   the same day, the game maker in sections 1, 2, 5 and 7 and the step 6 defaults (plan step 6),
 >   and the brains in section 10 with three rows of the decision log and the step 7 defaults (plan
 >   step 7); the step 8 defaults (plan step 8); the network at scale in sections 3, 11 and 12, four
->   rows of the decision log and the step 9 defaults (plan step 9).
+>   rows of the decision log and the step 9 defaults (plan step 9); on 2026-12-06, model names in
+>   sections 2, 4, 5 and 13.
 > - Decisions: each section says who proposed what and who decided it; section 13 lists them all
 >   with dates. Since 2026-12-04 Sergio is the architect and chooses; Claude proposes options with
 >   pros, cons and a recommendation, and writes the code.
@@ -45,7 +46,7 @@ Claude's).
 | **Realm** | A world, WoW style. One game-server process runs one realm |
 | **Map** | A level's design document, made in exodustWeb's map editor: a grid of floor cells (the walls come from it), spawn points and placed entities (since step 6); later, wall types |
 | **Instance** | One running copy of a map, with its own loop, state and players. A realm has one open-world instance; dungeons, events and matches will be more |
-| **Prefab** | A template for entities (Unity's word; a scene in Godot): which components, their starting values, and the model the browser draws |
+| **Prefab** | A template for entities (Unity's word; a scene in Godot): which components, their starting values, and the name of the model clients draw it as |
 | **Entity** | One thing in an instance, spawned from a prefab: an id plus its components. A map may place an entity and override some of its prefab's values |
 | **Component** | Flat data about one aspect of an entity (section 4) |
 | **System** | A function that runs every tick over the entities that have certain components |
@@ -102,7 +103,7 @@ strings. Systems are functions over them. A new mechanic is a new component plus
 | Collider | shape (capsule, box or sphere) and size; layer and mask (section 6) | active; zone (detects, does not push) |
 | Control | who drives it (a player or a brain), held keys, where its driver looks (yaw), press buffer, disconnect tick | — |
 | Life | health, team | — |
-| Visual | which model the browser draws | visible |
+| Visual | that clients draw it, as its prefab's model | visible |
 | Mover | how it walks: top speed, acceleration, deceleration, air control, turn rate; whether it stood on something last tick | — |
 
 - **Switches, never "physics off".** Each aspect turns on or off by itself. A switch says "this
@@ -138,7 +139,17 @@ strings. Systems are functions over them. A new mechanic is a new component plus
 - The game server fetches prefabs the way it fetches maps (internal API, shared key, ETag) and
   checks them against its own limits: it never trusts what it receives.
 - The browser learns the prefabs it needs in the welcome message and draws each entity with its
-  prefab's model (**today**: `wwwroot/game/assets/<model>.glb`).
+  prefab's model.
+- **A model is a name, never a file** (Sergio, 2026-12-06, on leak 1 of Claude's review that
+  day). It says what a thing is drawn as: `keshin-chibi`, `garden-chair`, later `red-apple`.
+  Where its file is, the file's version and its detail grades belong to each client; the browser
+  keeps its list in `wwwroot/game/assets/models.json`. MMOs work this way (WoW's server sends a
+  display id, and the client's own tables pick the files), which is how they renew their art
+  without touching the server. It costs the server nothing at run time: the names travel once
+  per connection, in the welcome, and snapshots carry only the prefab's number. The tick never
+  reads a model name, so rules (and later quests) count prefabs: two prefabs may share a model,
+  and new art changes no rule. Replacing a model's file changes no prefab, so no map reloads:
+  players get the new art on their next page load.
 - Later: uploading models from the editor.
 
 **Today** (step 6, 2026-12-05; written, not run yet) all of the above but the wall types:
@@ -440,6 +451,8 @@ Claude's options:
 | 2026-12-05 | Snapshots in a binary format of our own; the rest stays JSON | Claude (options: our own, Protocol Buffers, MessagePack; recommended our own) | Sergio: our own |
 | 2026-12-05 | 30 snapshots a second, one per tick, in a constant to change after measuring | Claude (options: 30 or 15; recommended 30) | Sergio: 30 |
 | 2026-12-05 | The load bot lives in `exodust-server/cmd/loadbot` and shares the package `protocol` with the server | Claude (options: there, or `Tools/loadbot` as its own module; recommended the server's module) | Sergio: `cmd/loadbot` |
+| 2026-12-06 | A model is a name of what a thing is drawn as; where its file is, its version and its detail belong to each client | Claude (leak 1 of its review that day) | Sergio |
+| 2026-12-06 | The word stays `model`, not `look`: it is the word engines and art mods already use, and keeping it changes neither the protocol nor the stored prefabs | Claude (options: keep `model`, or rename it `look`; recommended `model`) | Claude, on Sergio's criteria: the project may stop, and standards help a sale or community art mods |
 
 Defaults Claude chose while writing this, for Sergio to confirm or change:
 - Entity ids carry a generation counter (section 4).
@@ -493,7 +506,8 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
     entities. The built-in Z keeps its chair. Version 1 maps are upgraded when read: no spawn
     points, no entities, and their collisions switch is gone (walls on).
   - exodustWeb seeds `character` whenever it is missing, and `garden-chair` only into an empty
-    table. The models offered are the `.glb` files in `wwwroot/game/assets`.
+    table. The models offered were the `.glb` files in `wwwroot/game/assets`; since 2026-12-06,
+    the names in its `models.json`.
 - Step 7 (2026-12-05):
   - Brains: a wanderer's radius 0.5 to 100 m, a wait of 0 to 60 s, a route of 2 to 64 points,
     each over the floor; a patrol loops unless told not to.
@@ -532,3 +546,12 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
   - The load bot signs its own tokens with `GAME_TOKEN_SECRET` as accounts `loadbot-N`, joins at
     50 bots a second, changes direction every 1 to 3 s (with `-walk 2s`), and counts a run as
     broken at the first snapshot that doesn't add up.
+- Models (2026-12-06; the word `model` itself is settled in the decision log):
+  - The browser's list is `wwwroot/game/assets/models.json`:
+    `{"garden-chair": {"file": "garden-chair.glb", "version": 1}}`. The version goes into the
+    file's address (`?v=1`): replacing a file means adding 1 to it. Detail grades will go into
+    the same entries when a model has a second one.
+  - A name the list doesn't have, or a file that fails to load, is drawn as a magenta box 40 cm
+    a side, so nothing you can bump into is invisible; reloading the page tries again.
+  - The prefab editor offers the names in that list, as it offered the `.glb` files before, and
+    refuses others when saving.

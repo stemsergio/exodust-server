@@ -86,7 +86,9 @@ type Control struct {
 	DisconnectedAt int64
 }
 
-// Visual is what the browsers draw: the model of the entity's prefab.
+// Visual says whether clients draw the entity. What they draw it as, its
+// prefab's model name (Prefab.Model), stays on the prefab: the tick never
+// reads it.
 type Visual struct {
 	Visible bool // switch: off, snapshots leave the entity out
 }
