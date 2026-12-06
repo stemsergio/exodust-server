@@ -74,18 +74,28 @@ type BodySpec struct {
 // ColliderSpec is the space its entities fill, measured from the entity's
 // origin with the entity facing south, and what they collide with.
 type ColliderSpec struct {
-	Shape string // "capsule" or "box"
+	Shape string // "capsule", "box", or "boxes" (several boxes: pieces only, pieces.go)
 
 	RadiusMM, HeightMM int64 // a capsule
 
 	// A box: how far it reaches from the origin, each way.
 	WestMM, EastMM, SouthMM, NorthMM, BottomMM, TopMM int64
 
+	// "boxes": 1 to maxPieceBoxes of them (exodustWeb takes them from the
+	// prefab's model: the boxes named UBX_, or the box around it).
+	Boxes []BoxSpec
+
 	Layer            string   // the one layer it is on: "world", "character", "npc", "prop", "projectile" or "zone"
 	CollidesWith     []string // the layers it collides with; "world" is added whatever this says
 	FrictionMilli    int64
 	RestitutionMilli int64
 	Active, Zone     bool
+}
+
+// BoxSpec is one box of a collider, measured from the origin with the entity
+// facing south: how far it reaches each way.
+type BoxSpec struct {
+	WestMM, EastMM, SouthMM, NorthMM, BottomMM, TopMM int64
 }
 
 // VisualSpec is how clients draw its entities.
@@ -121,14 +131,27 @@ type PlacementSpec struct {
 	Visible, Active, Gravity *bool
 }
 
+// PieceSpec is a piece a map places (pieces.go): a prefab that can be one,
+// where, and facing a quarter turn.
+type PieceSpec struct {
+	Prefab          string // a prefab's name
+	XMM, YMM, ZMM   int64
+	HeadingMilliDeg int64 // 0, 90 000, 180 000 or 270 000: boxes only turn by quarter turns
+
+	// Overrides of its prefab's switches, as for placed entities; a piece has
+	// no gravity to switch.
+	Visible, Active *bool
+}
+
 // ContentSpec is everything an instance plays, as designed: the level (the
 // map's grid, already built), the prefabs (every one the map uses, the
-// players' included), the spawn points and the placed entities.
+// players' included), the spawn points, the placed entities and the pieces.
 type ContentSpec struct {
 	Level   *Level
 	Prefabs []PrefabSpec
 	Spawns  []SpawnSpec // none: players appear in the middle of the floor cells, facing south
 	Placed  []PlacementSpec
+	Pieces  []PieceSpec
 }
 
 // NewContent checks spec and builds the Content it describes. Anything wrong
@@ -175,6 +198,9 @@ func NewContent(spec ContentSpec) (*Content, error) {
 	if err := c.addPlaced(spec.Placed, ids); err != nil {
 		return nil, err
 	}
+	if err := c.addPieces(spec.Pieces, ids); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -212,27 +238,26 @@ func (c *Content) addPlaced(placed []PlacementSpec, ids map[string]PrefabID) err
 	if len(placed) > MaxPlaced {
 		return fmt.Errorf("%d placed entities; at most %d", len(placed), MaxPlaced)
 	}
-	lv := c.Level
-	west, north := lv.westMM(), lv.northMM()
-	east, south := west+int64(lv.width)*lv.cellMM, north-int64(lv.depth)*lv.cellMM
 	for i, ps := range placed {
 		id, ok := ids[ps.Prefab]
 		if !ok {
 			return fmt.Errorf("entity %d: there is no prefab %q", i+1, ps.Prefab)
 		}
-		if ps.XMM < west || ps.XMM > east || ps.YMM < south || ps.YMM > north {
-			return fmt.Errorf("entity %d (%s) is outside the map", i+1, ps.Prefab)
+		what := fmt.Sprintf("entity %d (%s)", i+1, ps.Prefab)
+		if c.Prefab(id).onlyPiece {
+			return fmt.Errorf("%s: its prefab collides as several boxes, which only a piece can do; place it among the map's pieces", what)
 		}
-		if ps.ZMM < 0 || ps.ZMM >= maxPlacedZMM {
-			return fmt.Errorf("entity %d (%s) is %d mm above the floor; it must be 0 to %d", i+1, ps.Prefab, ps.ZMM, maxPlacedZMM-1)
+		pos, err := c.placedAt(what, ps.XMM, ps.YMM, ps.ZMM)
+		if err != nil {
+			return err
 		}
 		heading, err := headingOf(ps.HeadingMilliDeg)
 		if err != nil {
-			return fmt.Errorf("entity %d (%s): %w", i+1, ps.Prefab, err)
+			return fmt.Errorf("%s: %w", what, err)
 		}
 		c.Placed = append(c.Placed, Placement{
 			Prefab:  id,
-			Pos:     physics.Vec3{X: physics.FromMM(ps.XMM), Y: physics.FromMM(ps.YMM), Z: physics.FromMM(ps.ZMM)},
+			Pos:     pos,
 			Heading: heading,
 			Visible: overrideOf(ps.Visible),
 			Active:  overrideOf(ps.Active),
@@ -240,6 +265,22 @@ func (c *Content) addPlaced(placed []PlacementSpec, ids map[string]PrefabID) err
 		})
 	}
 	return nil
+}
+
+// placedAt checks where the map puts something (what, for the error): inside
+// the map's rectangle, edges included, and from the floor up to below the
+// world edge's ceiling. It returns that point.
+func (c *Content) placedAt(what string, xMM, yMM, zMM int64) (physics.Vec3, error) {
+	lv := c.Level
+	west, north := lv.westMM(), lv.northMM()
+	east, south := west+int64(lv.width)*lv.cellMM, north-int64(lv.depth)*lv.cellMM
+	if xMM < west || xMM > east || yMM < south || yMM > north {
+		return physics.Vec3{}, fmt.Errorf("%s is outside the map", what)
+	}
+	if zMM < 0 || zMM >= maxPlacedZMM {
+		return physics.Vec3{}, fmt.Errorf("%s is %d mm above the floor; it must be 0 to %d", what, zMM, maxPlacedZMM-1)
+	}
+	return physics.Vec3{X: physics.FromMM(xMM), Y: physics.FromMM(yMM), Z: physics.FromMM(zMM)}, nil
 }
 
 // build checks a prefab's design and turns it into a Prefab.
@@ -259,11 +300,17 @@ func (ps PrefabSpec) build() (Prefab, error) {
 		if ps.Body == nil {
 			return Prefab{}, errors.New("a Collider needs a Body (a static one, if it never moves)")
 		}
-		col, err := ps.Collider.build()
+		col, boxes, err := ps.Collider.build()
 		if err != nil {
 			return Prefab{}, fmt.Errorf("collider: %w", err)
 		}
-		p.Collider = &col
+		p.PieceBoxes = boxes
+		p.PieceSolid = col.Active && !col.Zone
+		if ps.Collider.Shape == "boxes" {
+			p.onlyPiece = true // no single shape: no entity can collide as it
+		} else {
+			p.Collider = &col
+		}
 	}
 	if ps.Control {
 		p.Control = &Control{}
@@ -286,6 +333,14 @@ func (ps PrefabSpec) build() (Prefab, error) {
 			return Prefab{}, fmt.Errorf("mover: %w", err)
 		}
 		p.Mover = &m
+	}
+
+	p.Piece = ps.canBePiece()
+	if !p.Piece {
+		p.PieceBoxes, p.PieceSolid = nil, false
+		if p.onlyPiece {
+			return Prefab{}, errors.New("a collider of several boxes only fits a piece: no Control or Mover, a static body, the world layer, not a zone")
+		}
 	}
 	return p, nil
 }
@@ -311,48 +366,60 @@ func (b BodySpec) build() (Body, error) {
 	return body, nil
 }
 
-func (c ColliderSpec) build() (Collider, error) {
+// build checks a collider's design and turns it into a Collider, with its
+// boxes: the one of a "box", the ones of "boxes", none for a capsule. Several
+// boxes make no single shape, so for "boxes" the Collider has none: only a
+// piece can collide that way (pieces.go).
+func (c ColliderSpec) build() (Collider, []physics.Box, error) {
 	var shape physics.Shape
+	var boxes []physics.Box
 	switch c.Shape {
 	case "capsule":
 		if c.RadiusMM < minRadiusMM || c.RadiusMM > maxRadiusMM {
-			return Collider{}, fmt.Errorf("a capsule's radius is %d to %d mm, not %d", minRadiusMM, maxRadiusMM, c.RadiusMM)
+			return Collider{}, nil, fmt.Errorf("a capsule's radius is %d to %d mm, not %d", minRadiusMM, maxRadiusMM, c.RadiusMM)
 		}
 		if c.HeightMM < 2*c.RadiusMM || c.HeightMM > maxHeightMM {
-			return Collider{}, fmt.Errorf("a capsule's height is twice its radius to %d mm, not %d", maxHeightMM, c.HeightMM)
+			return Collider{}, nil, fmt.Errorf("a capsule's height is twice its radius to %d mm, not %d", maxHeightMM, c.HeightMM)
 		}
 		shape = physics.Capsule(physics.FromMM(c.RadiusMM), physics.FromMM(c.HeightMM))
 	case "box":
-		for _, side := range [...]int64{c.WestMM, c.EastMM, c.SouthMM, c.NorthMM, c.BottomMM, c.TopMM} {
-			if side < -maxReachMM || side > maxReachMM {
-				return Collider{}, fmt.Errorf("a box reaches at most %d mm from its origin", maxReachMM)
+		b, err := BoxSpec{c.WestMM, c.EastMM, c.SouthMM, c.NorthMM, c.BottomMM, c.TopMM}.build()
+		if err != nil {
+			return Collider{}, nil, err
+		}
+		shape, boxes = physics.BoxOf(b), []physics.Box{b}
+	case "boxes":
+		if len(c.Boxes) == 0 || len(c.Boxes) > maxPieceBoxes {
+			return Collider{}, nil, fmt.Errorf("a collider of boxes has 1 to %d of them, not %d", maxPieceBoxes, len(c.Boxes))
+		}
+		for i, bs := range c.Boxes {
+			b, err := bs.build()
+			if err != nil {
+				return Collider{}, nil, fmt.Errorf("box %d: %w", i+1, err)
 			}
+			boxes = append(boxes, b)
 		}
-		if c.WestMM >= c.EastMM || c.SouthMM >= c.NorthMM || c.BottomMM >= c.TopMM {
-			return Collider{}, errors.New("a box goes from west to east, south to north and bottom to top")
-		}
-		shape = physics.BoxOf(physics.BoxMM(c.WestMM, c.EastMM, c.SouthMM, c.NorthMM, c.BottomMM, c.TopMM))
 	default:
-		return Collider{}, fmt.Errorf("there is no shape %q", c.Shape)
+		return Collider{}, nil, fmt.Errorf("there is no shape %q", c.Shape)
 	}
 
 	layer, ok := layerNamed(c.Layer)
 	if !ok {
-		return Collider{}, fmt.Errorf("there is no layer %q", c.Layer)
+		return Collider{}, nil, fmt.Errorf("there is no layer %q", c.Layer)
 	}
 	mask := LayerWorld // walls always block, whatever the list says
 	for _, name := range c.CollidesWith {
 		l, ok := layerNamed(name)
 		if !ok {
-			return Collider{}, fmt.Errorf("there is no layer %q", name)
+			return Collider{}, nil, fmt.Errorf("there is no layer %q", name)
 		}
 		mask |= l
 	}
 	if c.FrictionMilli < 0 || c.FrictionMilli > maxFrictionMilli {
-		return Collider{}, fmt.Errorf("friction is 0 to %d thousandths, not %d", maxFrictionMilli, c.FrictionMilli)
+		return Collider{}, nil, fmt.Errorf("friction is 0 to %d thousandths, not %d", maxFrictionMilli, c.FrictionMilli)
 	}
 	if c.RestitutionMilli < 0 || c.RestitutionMilli > maxRestitutionMilli {
-		return Collider{}, fmt.Errorf("restitution is 0 to %d thousandths, not %d", maxRestitutionMilli, c.RestitutionMilli)
+		return Collider{}, nil, fmt.Errorf("restitution is 0 to %d thousandths, not %d", maxRestitutionMilli, c.RestitutionMilli)
 	}
 	return Collider{
 		Shape:       shape,
@@ -362,7 +429,20 @@ func (c ColliderSpec) build() (Collider, error) {
 		Restitution: physics.FromMM(c.RestitutionMilli),
 		Active:      c.Active,
 		Zone:        c.Zone,
-	}, nil
+	}, boxes, nil
+}
+
+// build checks one box: within reach of the origin, and not inside out.
+func (b BoxSpec) build() (physics.Box, error) {
+	for _, side := range [...]int64{b.WestMM, b.EastMM, b.SouthMM, b.NorthMM, b.BottomMM, b.TopMM} {
+		if side < -maxReachMM || side > maxReachMM {
+			return physics.Box{}, fmt.Errorf("a box reaches at most %d mm from its origin", maxReachMM)
+		}
+	}
+	if b.WestMM >= b.EastMM || b.SouthMM >= b.NorthMM || b.BottomMM >= b.TopMM {
+		return physics.Box{}, errors.New("a box goes from west to east, south to north and bottom to top")
+	}
+	return physics.BoxMM(b.WestMM, b.EastMM, b.SouthMM, b.NorthMM, b.BottomMM, b.TopMM), nil
 }
 
 func (m MoverSpec) build() (Mover, error) {

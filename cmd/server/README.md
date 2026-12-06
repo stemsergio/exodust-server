@@ -15,7 +15,9 @@
 > on Claude's options; how wander and patrol walk are Claude's defaults. Network at scale (plan
 > step 9, the same day): deltas against the last snapshot sent, a binary format of our own, 30
 > snapshots a second and the messages in package `protocol` are Sergio's choices, on Claude's
-> options; the 100 m / 110 m view and its grid are Claude's defaults.
+> options; the 100 m / 110 m view and its grid are Claude's defaults. Pieces (2026-12-06): read
+> with the map and listed in the welcome, encoded once per map, protocol v5: Claude, on Sergio's
+> choice that day to bake them into the map.
 
 Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
 
@@ -42,8 +44,9 @@ Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
   every 5 s (ETag / 304). The label changes with any prefab, so a new one reloads the world only
   when the map or one of its prefabs has a new revision. exodustWeb down: keep playing. No map:
   the built-in Z.
-- `content.go`: the map document (version 2, with its entities' brains) and prefab documents
-  (version 1) as exodustWeb sends them, read into `sim`'s design data. Numbers in metres,
+- `content.go`: the map document (version 2, with its entities' brains and, since 2026-12-06, its
+  pieces) and prefab documents (version 1; a piece's collider may be several boxes) as exodustWeb
+  sends them, read into `sim`'s design data. Numbers in metres,
   kilograms and degrees are read exactly as whole thousandths from their text, never through a
   float; `sim.NewContent` then checks it all.
 - `ws.go`, `auth.go`: one goroutine per tab. Token first; then keys and yaw in (atomic values,
@@ -52,9 +55,10 @@ Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
   text, snapshots as binary). If a player has two tabs for a moment, their keys are combined and
   the yaw comes from the newest tab.
 - `protocol.go`: the server's side of the messages, which are defined in package `protocol`
-  (`../../protocol`, version 4): the welcome, an entity as clients see it (millimetres, 16-bit
-  headings), keys from an input, and the closing codes for the WebSocket library. The browser side
-  is `wwwroot/game/net.js`, `snapshot.js` and `main.js`.
+  (`../../protocol`, version 5): the welcome, with the map and its pieces encoded once per map
+  (`encodeMap`), an entity as clients see it (millimetres, 16-bit headings), keys from an input,
+  and the closing codes for the WebSocket library. The browser side is `wwwroot/game/net.js`,
+  `snapshot.js`, `main.js` and `pieces.js`.
 
 Every send to an instance's loop goes through a `select` with its `done` channel, so a tab never
 waits forever on an instance that has ended.

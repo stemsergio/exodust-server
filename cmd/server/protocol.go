@@ -3,8 +3,8 @@ package main
 // The server's side of the protocol: turning sim's world into messages, and
 // messages into sim's inputs. The messages themselves (their fields, the
 // binary snapshot, the closing codes) are defined once, in package protocol
-// (../../protocol), which the browser and the load bot read too. Since plan
-// step 9 (2026-12-05): protocol version 4.
+// (../../protocol), which the browser and the load bot read too. Since
+// 2026-12-06 (the map's pieces): protocol version 5.
 
 import (
 	"encoding/json"
@@ -43,22 +43,60 @@ func keysOf(in protocol.Input) sim.Keys {
 	return k
 }
 
+// welcomeMessage is protocol.Welcome as this server writes it: the same
+// fields, with the map already encoded. A map with thousands of pieces is
+// over a megabyte of JSON, and the instance's loop writes a welcome for every
+// player who joins (all of them at once after a map change): encoding it once
+// per map (encodeMap) keeps that off the tick. A test checks that clients
+// read it as a protocol.Welcome.
+type welcomeMessage struct {
+	V            int               `json:"v"`
+	Type         string            `json:"type"`
+	You          uint32            `json:"you"`
+	TickRate     int               `json:"tickRate"`
+	SnapshotRate int               `json:"snapshotRate"`
+	Map          json.RawMessage   `json:"map"`
+	Prefabs      []protocol.Prefab `json:"prefabs"`
+}
+
 // encodeWelcome builds the welcome message for player id, playing map m.
 func encodeWelcome(id sim.PlayerID, m playedMap) ([]byte, error) {
 	c := m.content
+	mapJSON := m.mapJSON
+	if mapJSON == nil { // a playedMap made without encodeMap: tests, say
+		var err error
+		if mapJSON, err = encodeMap(m.name, c); err != nil {
+			return nil, err
+		}
+	}
 	prefabs := make([]protocol.Prefab, 0, len(c.Prefabs))
 	for i, p := range c.Prefabs {
 		prefabs = append(prefabs, protocol.Prefab{ID: uint16(i + 1), Name: p.Name, Model: p.Model})
 	}
-	return json.Marshal(protocol.Welcome{
+	return json.Marshal(welcomeMessage{
 		V:            protocol.Version,
 		Type:         "welcome",
 		You:          uint32(id),
 		TickRate:     sim.TickRate,
 		SnapshotRate: sim.TickRate / snapshotEvery,
-		Map:          protocol.Map{Name: m.name, CellMM: c.Level.CellMM(), Floor: c.Level.Rows()},
+		Map:          mapJSON,
 		Prefabs:      prefabs,
 	})
+}
+
+// encodeMap encodes the welcome's "map" for map name, playing c: its grid,
+// and the pieces clients draw (the invisible ones only collide, so they stay
+// here). Done once per map, when it loads.
+func encodeMap(name string, c *sim.Content) (json.RawMessage, error) {
+	pieces := make([][5]int32, 0, len(c.Pieces))
+	for _, p := range c.Pieces {
+		if !p.Visible {
+			continue
+		}
+		turns := int32(p.Heading / physics.QuarterTurn) // pieces face exact quarter turns: 0 north to 3 west
+		pieces = append(pieces, [5]int32{int32(p.Prefab), millimetres(p.Pos.X), millimetres(p.Pos.Y), millimetres(p.Pos.Z), turns})
+	}
+	return json.Marshal(protocol.Map{Name: name, CellMM: c.Level.CellMM(), Floor: c.Level.Rows(), Pieces: pieces})
 }
 
 // entityOf is what clients see of an entity: its position in whole

@@ -9,7 +9,9 @@
 >   and the brains in section 10 with three rows of the decision log and the step 7 defaults (plan
 >   step 7); the step 8 defaults (plan step 8); the network at scale in sections 3, 11 and 12, four
 >   rows of the decision log and the step 9 defaults (plan step 9); on 2026-12-06, model names in
->   sections 2, 4, 5 and 13.
+>   sections 2, 4, 5 and 13, and later that day pieces, the game maker's models and protocol v5 in
+>   sections 2, 5, 7, 9, 11 and 13 (leak 2 of Claude's review that day, built on Sergio's choices
+>   of that day); the same day, the product in English in section 13 (Sergio's decision).
 > - Decisions: each section says who proposed what and who decided it; section 13 lists them all
 >   with dates. Since 2026-12-04 Sergio is the architect and chooses; Claude proposes options with
 >   pros, cons and a recommendation, and writes the code.
@@ -44,7 +46,7 @@ Claude's).
 | Word | Meaning |
 |---|---|
 | **Realm** | A world, WoW style. One game-server process runs one realm |
-| **Map** | A level's design document, made in exodustWeb's map editor: a grid of floor cells (the walls come from it), spawn points and placed entities (since step 6); later, wall types |
+| **Map** | A level's design document, made in exodustWeb's map editor: a grid of floor cells (the walls come from it), spawn points and placed entities (since step 6), pieces (since 2026-12-06); later, wall types |
 | **Instance** | One running copy of a map, with its own loop, state and players. A realm has one open-world instance; dungeons, events and matches will be more |
 | **Prefab** | A template for entities (Unity's word; a scene in Godot): which components, their starting values, and the name of the model clients draw it as |
 | **Entity** | One thing in an instance, spawned from a prefab: an id plus its components. A map may place an entity and override some of its prefab's values |
@@ -53,6 +55,7 @@ Claude's).
 | **Character** | The prefab family players drive. The first one draws keshin-chibi |
 | **NPC** | An entity driven by a brain instead of a player |
 | **Prop** | A physical object nobody drives, like the garden chair |
+| **Piece** | A static prop a map is built from (a block, a wall, a tree, a house): a prefab placed among the map's pieces, which the server bakes into the static world. It never moves or changes and costs nothing per tick; Source calls them static props (section 5, since 2026-12-06) |
 | **Player** | A logged-in account. It drives one Character with its inputs |
 | **Brain** | Code outside the tick that reads snapshots and sends inputs for what it drives: NPC AI, bots, an event director (section 10) |
 | **World rule** | A system inside the tick that always applies: doors, damage zones, the ghost rule, the world edge (section 10) |
@@ -143,14 +146,50 @@ strings. Systems are functions over them. A new mechanic is a new component plus
 - **A model is a name, never a file** (Sergio, 2026-12-06, on leak 1 of Claude's review that
   day). It says what a thing is drawn as: `keshin-chibi`, `garden-chair`, later `red-apple`.
   Where its file is, the file's version and its detail grades belong to each client; the browser
-  keeps its list in `wwwroot/game/assets/models.json`. MMOs work this way (WoW's server sends a
+  gets its list from exodustWeb (`GameController.Models`, since the uploads below). MMOs work this way (WoW's server sends a
   display id, and the client's own tables pick the files), which is how they renew their art
   without touching the server. It costs the server nothing at run time: the names travel once
   per connection, in the welcome, and snapshots carry only the prefab's number. The tick never
   reads a model name, so rules (and later quests) count prefabs: two prefabs may share a model,
   and new art changes no rule. Replacing a model's file changes no prefab, so no map reloads:
-  players get the new art on their next page load.
-- Later: uploading models from the editor.
+  players get the new art on their next page load. (A piece's new collision is the exception
+  below: that one is gameplay.)
+- **Pieces are baked into the map** (leak 2 of Claude's review of 2026-12-06: maps had no art
+  layer; baking is Sergio's choice that day, on Claude's options). A piece is a static prop the
+  map is built from. It has no physics (it never moves, nothing pushes it, gravity never pulls
+  it), only collisions, which the server decides, and a model the browsers draw. The map lists its
+  pieces apart from its entities; at load the server adds their boxes to the static world, next
+  to the grid's walls, so they cost no entity slot, no work per tick and no snapshot bytes, and the
+  browser gets them once, in the welcome, and draws each model's pieces as one instanced mesh.
+  Source does the same with its static props. Whatever must ever change (a door, a chest) stays
+  an entity.
+- **A piece is a kind of prefab** (Sergio's choice of 2026-12-06, on Claude's options; like
+  Unity, where scenery is prefabs marked static). A prefab can be a piece when nothing in it can
+  change: no Control, no Mover, a static body (or none), and a collider (or none) of boxes on the
+  world layer that blocks. On the world layer it blocks every solid body, like a wall. The map
+  editor puts such prefabs among the pieces when you place them. Physics boxes never turn, so a
+  piece faces north, east, south or west.
+- **A piece collides as its model** (Sergio's choice of 2026-12-06, on Claude's options):
+  Unreal's convention, the meshes named `UBX_` (or `UCP_`, `USP_`, `UCX_`, each counting as the box
+  around it) in the `.glb` are its collision; a file without them collides as the box around it.
+  exodustWeb reads them on upload (`Models/GlbFile.cs`) and copies them into every piece prefab
+  drawn as that model whose collider is "the model's boxes", raising its revision, so the maps
+  that use it reload with the new shape. Only the game maker's official upload sets collision:
+  a client's art never changes it.
+- **Uploaded models live in a blob store** (Sergio's idea of 2026-12-06, with Claude's two
+  changes, chosen by Sergio that day): an interface (`IModelStore` in exodustWeb), a folder outside
+  the repo today, Azure Blob Storage or S3 behind a CDN later, by configuration. Uploads never go
+  into `wwwroot`: the repo may be public, and uploads are data. `wwwroot/game/assets` keeps the
+  default pack that ships with the code, and the browser falls back on it when an uploaded file
+  fails, then on the magenta box. Each upload gets a name that says its version
+  (`stone-block/3-0a1b2c3d.glb`) and never changes, so browsers and CDNs keep it forever. The
+  database keeps the list: name, version, collision, file key. The game server still only knows
+  names.
+- **Making the whole game without art** (Sergio, 2026-12-06): "creating all the game with no art
+  nor scripts, yes; replacing Blender from the web, not yet". The prefab editor makes a box of
+  any size as a new piece and its model (grey, the blockout look level designers use, with its
+  collision as a `UBX_` box inside); download it, shape it in Blender, upload it, and every map
+  that places it takes the new look and shape.
 
 **Today** (step 6, 2026-12-05; written, not run yet) all of the above but the wall types:
 - exodustWeb has a `Prefabs` table and an editor (`/Prefabs`): one fieldset per component (body,
@@ -163,6 +202,22 @@ strings. Systems are functions over them. A new mechanic is a new component plus
   `content.go`), reads every number exactly as whole thousandths, and `sim.NewContent`
   (`sim/spec.go`) checks it all against its own limits before playing it. Without exodustWeb it
   plays the built-in Z, with the same two prefabs exodustWeb seeds.
+
+**Today** (2026-12-06; written, not run yet; Sergio wrote the migration of the `Models` table,
+`mgrmodels`, the same day, and exodustWeb builds) the pieces and the models:
+- Map documents (still version 2: an optional field) have `pieces`: prefab, x, y, z, a heading of
+  0, 90, 180 or 270, and the switches visible and active. Prefab documents (still version 1) may
+  have a collider of shape `"boxes"`, filled by exodustWeb from the model, for pieces only.
+- The game server bakes them in `sim/pieces.go`: the static world is now the level and the pieces'
+  boxes, indexed by the level's cells (each box handed over once per lookup); the welcome lists
+  the visible pieces (section 11).
+- exodustWeb: a `Models` table (`Models/GameModel.cs`), the store (`Services/ModelStore.cs`), the
+  catalog (`Services/ModelCatalog.cs`: names, the browser's list, uploads, the default pack, seeded
+  on startup), the `.glb` reader and box writer (`Models/GlbFile.cs`), uploads at
+  `/Models/Upload`, and "new box" in `/Prefabs`. The prefab editor downloads and uploads a
+  prefab's model; the map editor places pieces (brown), apart from entities (blue).
+- The browser (`wwwroot/game/main.js`, `pieces.js`) reads its list from `/Game/Models`, falls back
+  on the default pack, hides the collision meshes, and draws the pieces instanced.
 
 ## 6. Collisions: layers, masks and the pair filter
 
@@ -189,7 +244,7 @@ strings. Systems are functions over them. A new mechanic is a new component plus
 > now walls only collide; later some should let things through; the map's border should be safer
 > than a plain wall.
 
-Three pieces, as engines do it (Unity's tilemap colliders, Unreal's kill Z):
+Three parts, as engines do it (Unity's tilemap colliders, Unreal's kill Z):
 
 1. **Grid walls.** Walls keep coming from the map's floor grid: each edge between floor and empty
    is a wall, kept per cell so a lookup only reads the cells around a body. Cheap, which matters:
@@ -208,6 +263,8 @@ Three pieces, as engines do it (Unity's tilemap colliders, Unreal's kill Z):
 
 The floor under the cells (step 4) is part of the static world too: a flat plane at z = 0 under
 every floor cell, none under the empty ones, so whatever falls into one meets the world edge.
+Since 2026-12-06 the map's pieces join it as well (section 5): their boxes stop bodies like the
+walls, with the same exact sweep, and a body can stand on one.
 
 ## 8. The tick
 
@@ -249,8 +306,9 @@ A.
 What `sim` hands over every tick:
 - **The bodies**, one flat array: position, velocity, inverse mass, gravity switch and scale,
   shape, layer, mask. A body's index in the array is how both sides name it.
-- **The static world**, through an interface that `sim`'s `Level` implements: "which solid walls
-  are near this box?". It reuses today's per-cell wall lookup.
+- **The static world**, through an interface: "which solid boxes are near this box?". `sim`
+  implements it with the level's walls (today's per-cell wall lookup) and, since 2026-12-06, the
+  boxes of the map's pieces (`sim/pieces.go`).
 - **The pair filter**, `func(a, b int) bool`, which must be symmetric. `sim` plugs in the ghost
   rule and immunity.
 
@@ -383,6 +441,11 @@ Claude's options:
     constant that the load bot's numbers can change later.
   - **The load bot** (`cmd/loadbot`) connects N fake players, makes them wander, checks that every
     delta adds up, and prints what they receive every second.
+- **Today** (protocol v5, 2026-12-06; written, not run yet): the welcome's map lists the pieces
+  clients draw, once per connection, as `[prefab, x, y, z, turns]` (millimetres; quarter turns
+  from north). They never come in snapshots. The server encodes that part once per map, since a
+  map with thousands of pieces is over a megabyte of JSON and every player who joins (all of them
+  after a map change) gets it.
 - Later, if the bot says so: fewer snapshots for far entities, a cap per snapshot for crowds,
   confirmed deltas if the game moves to UDP.
 
@@ -453,6 +516,12 @@ Claude's options:
 | 2026-12-05 | The load bot lives in `exodust-server/cmd/loadbot` and shares the package `protocol` with the server | Claude (options: there, or `Tools/loadbot` as its own module; recommended the server's module) | Sergio: `cmd/loadbot` |
 | 2026-12-06 | A model is a name of what a thing is drawn as; where its file is, its version and its detail belong to each client | Claude (leak 1 of its review that day) | Sergio |
 | 2026-12-06 | The word stays `model`, not `look`: it is the word engines and art mods already use, and keeping it changes neither the protocol nor the stored prefabs | Claude (options: keep `model`, or rename it `look`; recommended `model`) | Claude, on Sergio's criteria: the project may stop, and standards help a sale or community art mods |
+| 2026-12-06 | Fix leak 2 with an art layer: static props with no physics, only collisions the server decides, drawn by the browser; basic geometry made in the editor (a box, so far), reshaped in Blender and uploaded, its placed copies taking the new collision; mods later, with Sergio's art always the default | Claude (leak 2 of its review) | Sergio |
+| 2026-12-06 | Pieces are baked into the map (the static world), not entities | Claude (options: baked, or entities; recommended baked) | Sergio: baked |
+| 2026-12-06 | A piece collides as its model's `UBX_` boxes, or else the box around it | Claude (options: `UBX_` or bounding box, bounding box only, boxes drawn in the editor; recommended the first) | Sergio: `UBX_` or bounding box |
+| 2026-12-06 | A piece is a kind of prefab | Claude (options: a kind of prefab, or its own kind; recommended prefab) | Sergio: prefab |
+| 2026-12-06 | Uploaded models go to a blob store behind an interface: a local folder outside the repo now, a CDN later; `wwwroot` keeps only the default pack, which the browser falls back on | Sergio (a blob system with a fallback to wwwroot, a CDN later), Claude (uploads never in `wwwroot`; versioned names; options: local folder now or Azure Blob now; recommended the folder) | Sergio: local folder now, CDN later |
+| 2026-12-06 | The whole product in English (pages, editors, the game, every message), even when Sergio and Claude talk in Spanish; other languages later, as a feature. It replaces "player-facing text in Colombian Spanish" | Sergio | Sergio |
 
 Defaults Claude chose while writing this, for Sergio to confirm or change:
 - Entity ids carry a generation counter (section 4).
@@ -532,7 +601,8 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
     the border, so the keys don't flicker. One thumb at a time; the knob follows it, and the
     notch of the direction held lights up.
   - The compass is a strip at the top of the scene, as many 3D games have, rather than a round
-    one: it shows 150° at a time, the points in Spanish (N, NE, E, SE, S, SO, O, NO), a tick every
+    one: it shows 150° at a time, the points (N, NE, E, SE, S, SW, W, NW; in Spanish until the
+  product went all English on 2026-12-06), a tick every
     15°, and the heading in degrees under the needle. It shows where the camera looks, which is
     where W walks. Only on computers: on a phone up is always north.
 - Step 9 (2026-12-05):
@@ -547,11 +617,37 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
     50 bots a second, changes direction every 1 to 3 s (with `-walk 2s`), and counts a run as
     broken at the first snapshot that doesn't add up.
 - Models (2026-12-06; the word `model` itself is settled in the decision log):
-  - The browser's list is `wwwroot/game/assets/models.json`:
-    `{"garden-chair": {"file": "garden-chair.glb", "version": 1}}`. The version goes into the
-    file's address (`?v=1`): replacing a file means adding 1 to it. Detail grades will go into
-    the same entries when a model has a second one.
-  - A name the list doesn't have, or a file that fails to load, is drawn as a magenta box 40 cm
-    a side, so nothing you can bump into is invisible; reloading the page tries again.
-  - The prefab editor offers the names in that list, as it offered the `.glb` files before, and
-    refuses others when saving.
+  - `wwwroot/game/assets/models.json` was the browser's list; since the uploads, later that day,
+    it lists the default pack: `{"garden-chair": {"file": "garden-chair.glb", "version": 1}}`.
+    The version goes into the file's address (`?v=1`): replacing a file of the pack means adding
+    1 to it. Detail grades will go into the same entries when a model has a second one.
+  - A name the list doesn't have, or a model none of whose files loads, is drawn as a magenta box
+    40 cm a side, so nothing you can bump into is invisible; reloading the page tries again.
+  - The prefab editor offers the names the catalog has (the `Models` table and the default pack),
+    and refuses others when saving.
+- Pieces and uploaded models (2026-12-06, leak 2):
+  - At most 50 000 pieces per map (about 1.5 MB of welcome), 64 collision boxes per model, and
+    4 million cells covered by all the pieces' boxes together (the static world's index). Pieces
+    stand 0 to 1 km above the floor, like entities.
+  - The map editor needs no separate tool: placing a prefab that can be a piece puts it among the
+    pieces, facing the nearest quarter turn; any other goes among the entities. Pieces are drawn
+    brown, entities blue; a piece switched off (not active) has a dashed edge.
+  - Only visible pieces reach the browser; invisible ones (switched off, or without a Visual: an
+    invisible wall, like Source's player clips) still collide.
+  - A model's collision meshes are named as in Unreal: `UBX_` boxes, and `UCP_`, `USP_` and `UCX_`,
+    which count as the box around them; their names only need to start that way. Boxes are read
+    from the positions' minimum and maximum (glTF requires them), in metres, rounded outwards to
+    the millimetre; a rotated one counts as the box around it. Compressed positions (quantized)
+    are refused.
+  - The store: `ModelStore:LocalPath` in configuration, `%LOCALAPPDATA%\Exodust\models` when unset;
+    served at `/game/store` with a year's cache. A key is `<model>/<version>-<8 hex of its
+    SHA-256>.glb`, so a retried upload rewrites nothing. Uploads up to 32 MB, SuperAdmin only.
+  - "New box": 0.05 to 200 m wide and long, 0.05 to 100 m tall, standing on its origin, light
+    grey; its `UBX_` box is see-through orange in Blender. The model and the prefab share the name.
+  - The default pack's models get rows on startup, with the collision of their files; a pack
+    file that can't be read gets no boxes (and a log line).
+  - An upload is refused while the prefab editor has unsaved changes: it may change that prefab.
+    An upload under a new name gives the model to the prefab being edited, to save.
+- All English (2026-12-06): the map editor's tool keys follow the English names, F floor, E erase,
+  P place, S spawn, and V select (as in most editors); they were P, B, E, A and S, after the
+  Spanish ones.

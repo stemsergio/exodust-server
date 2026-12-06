@@ -29,9 +29,11 @@ import (
 // Walls are not stored anywhere: NewLevel puts one along every side of a
 // floor cell that faces an empty cell or the edge of the grid. The browser
 // derives the same walls to draw them (wwwroot/game/level.js in exodustWeb),
-// but only these ones stop bodies. The Level is the static world physics moves
-// bodies against: it hands its walls over through SolidsNear, and its floor
-// through GroundAt.
+// but only these ones stop bodies. The Level is the grid's part of the static
+// world physics moves bodies against: it hands its walls over through
+// SolidsNear, and its floor through GroundAt. The map's pieces are the other
+// part (pieces.go, since 2026-12-06): the Content's static world asks the
+// Level first, then adds their boxes.
 
 const (
 	// MaxSideMM is the longest a map side may be: 1 km.
@@ -211,20 +213,28 @@ func (lv *Level) wallsOfCell(row, col int) []physics.Box {
 // grid itself does the job; physics M3 (plan step 4) brings a general one for
 // bodies against bodies (PHYSICS.md: hashed grid).
 func (lv *Level) SolidsNear(area physics.Box, into []physics.Box) []physics.Box {
-	margin := physics.FromMM(wallThicknessMM)
-	west, north := physics.FromMM(lv.westMM()), physics.FromMM(lv.northMM())
-	// Columns count from the west edge eastwards (+X); rows from the north
-	// edge southwards (-Y), so the north side of the area gives the first row.
-	col0 := lv.cellIndex(area.Min.X-margin-west, lv.width)
-	col1 := lv.cellIndex(area.Max.X+margin-west, lv.width)
-	row0 := lv.cellIndex(north-(area.Max.Y+margin), lv.depth)
-	row1 := lv.cellIndex(north-(area.Min.Y-margin), lv.depth)
+	col0, col1, row0, row1 := lv.cellRange(area, physics.FromMM(wallThicknessMM))
 	for row := row0; row <= row1; row++ {
 		for col := col0; col <= col1; col++ {
 			into = append(into, lv.walls[row*lv.width+col]...)
 		}
 	}
 	return into
+}
+
+// cellRange returns the cells under area grown by margin on every side:
+// columns col0 to col1 and rows row0 to row1, both ends included. Anything
+// beyond an edge of the grid counts as the cell on that edge. The pieces'
+// boxes are indexed by these cells too (pieces.go).
+func (lv *Level) cellRange(area physics.Box, margin physics.Fixed) (col0, col1, row0, row1 int) {
+	west, north := physics.FromMM(lv.westMM()), physics.FromMM(lv.northMM())
+	// Columns count from the west edge eastwards (+X); rows from the north
+	// edge southwards (-Y), so the north side of the area gives the first row.
+	col0 = lv.cellIndex(area.Min.X-margin-west, lv.width)
+	col1 = lv.cellIndex(area.Max.X+margin-west, lv.width)
+	row0 = lv.cellIndex(north-(area.Max.Y+margin), lv.depth)
+	row1 = lv.cellIndex(north-(area.Min.Y-margin), lv.depth)
+	return col0, col1, row0, row1
 }
 
 // GroundAt returns the height of the floor under the point (x, y): 0 over a

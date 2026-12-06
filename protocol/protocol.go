@@ -11,7 +11,8 @@
 //
 // Versions: 2 (plan step 3) brought entities; 3 (step 5), keys relative to
 // where you look; 4 (step 9), binary snapshots that carry only what changed
-// near your Character.
+// near your Character; 5 (2026-12-06, leak 2), the map's pieces in the
+// welcome.
 //
 // Every message carries the version: JSON ones as "v", binary ones in their
 // second byte. A page from before an update speaks an older one: the server
@@ -22,7 +23,7 @@
 //	first message  the token from exodustWeb (a JWT signed with the key both
 //	               share, issued by TokenIssuer for TokenAudience)
 //	then           Input, as JSON:
-//	               {"v":4,"type":"input","seq":17,"forward":true,"back":false,
+//	               {"v":5,"type":"input","seq":17,"forward":true,"back":false,
 //	                "left":false,"right":true,"yaw":1073741824}
 //	               every time the held keys change, and while the camera turns
 //	               (at most once per tick). forward, back, left and right are
@@ -37,17 +38,24 @@
 // Server -> client:
 //
 //	Welcome, as JSON text, once, after the token is accepted:
-//	  {"v":4,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
-//	   "map":{"name":"Arena","cellMm":5000,"floor":["##.",".##"]},
+//	  {"v":5,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
+//	   "map":{"name":"Arena","cellMm":5000,"floor":["##.",".##"],
+//	          "pieces":[[3,-5000,2500,0,2],[3,0,2500,0,1]]},
 //	   "prefabs":[{"id":1,"name":"character","model":"keshin-chibi"},
-//	              {"id":2,"name":"garden-chair","model":"garden-chair"}]}
+//	              {"id":2,"name":"garden-chair","model":"garden-chair"},
+//	              {"id":3,"name":"stone-block","model":"stone-block"}]}
 //	  "you" is your player number: the entity whose player is "you" is yours.
 //	  "snapshotRate" is how many snapshots come per second. "map" is the grid
 //	  being played, for drawing (row 0 is the north edge; "#" floor, "."
-//	  empty); "prefabs" says what each prefab is drawn as: a model name, never
-//	  a file ("" for a prefab nobody sees). Which file draws a name, its
-//	  version and its detail are each client's business (the browser's list:
-//	  exodustWeb's wwwroot/game/assets/models.json).
+//	  empty), and its pieces: the static props it is built from, which never
+//	  change and never come in snapshots. Each piece is [prefab, x, y, z,
+//	  turns]: a prefab id from "prefabs", where it stands in whole millimetres,
+//	  and which way it faces in quarter turns clockwise from north (0 north, 1
+//	  east, 2 south, 3 west). Only the pieces clients draw are listed; their
+//	  collisions are the server's. "prefabs" says what each prefab is drawn
+//	  as: a model name, never a file ("" for a prefab nobody sees). Which file
+//	  draws a name, its version and its detail are each client's business (the
+//	  browser asks exodustWeb for its list).
 //	Snapshot, binary, snapshotRate times per second (snapshot.go): what
 //	  changed near your Character since the snapshot before. A keyframe (the
 //	  first one, or after one had to be dropped) carries everything near it.
@@ -65,7 +73,7 @@
 package protocol
 
 // Version is the version of the messages, sent in every one of them.
-const Version = 4
+const Version = 5
 
 // Closing codes.
 const (
@@ -106,11 +114,13 @@ type Welcome struct {
 }
 
 // Map is the map being played, for drawing: the same grid the server
-// collides against, so what you see is what stops you.
+// collides against, so what you see is what stops you, and the pieces the
+// clients draw.
 type Map struct {
-	Name   string   `json:"name"`
-	CellMM int64    `json:"cellMm"`
-	Floor  []string `json:"floor"`
+	Name   string     `json:"name"`
+	CellMM int64      `json:"cellMm"`
+	Floor  []string   `json:"floor"`
+	Pieces [][5]int32 `json:"pieces"` // each [prefab, x mm, y mm, z mm, quarter turns from north]
 }
 
 // Prefab tells a client what one prefab is drawn as. Snapshots name prefabs

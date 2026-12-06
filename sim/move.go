@@ -94,10 +94,12 @@ func turnToward(heading, target, rate physics.Angle) physics.Angle {
 }
 
 // move is phase 3: every entity with a body goes to the physics engine as a
-// physics.Body, the engine steps them all against the level, and the new
-// positions and velocities come back into the components. Static bodies go
-// too, so that the moving ones bump into them. Then the contacts say who
-// stands on something, for the controller next tick.
+// physics.Body, the engine steps them all against the static world (the
+// level's walls and floor, and the map's pieces, pieces.go), and the new
+// positions and velocities come back into the components. Static entities go
+// too, so that the moving ones bump into them; the map's pieces cost nothing
+// here, being part of the static world. Then the contacts say who stands on
+// something, for the controller next tick.
 //
 // The contacts are phase 4's input too, once there are rules that use them
 // (damage, physics M7).
@@ -129,7 +131,7 @@ func move(c *Content, s *State) {
 		owners = append(owners, i)
 	}
 
-	contacts := s.scratch.space.Step(bodies, c.Level, physicsConfig, nil) // no pair rules yet: the ghost rule comes later
+	contacts := s.scratch.space.Step(bodies, c.static, physicsConfig, nil) // no pair rules yet: the ghost rule comes later
 
 	for k := range bodies {
 		rows := s.slots[owners[k]].rows

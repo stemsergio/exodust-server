@@ -22,11 +22,14 @@ package main
 //	     "document":{"schemaVersion":2,"cellSizeMm":5000,"width":3,"depth":2,
 //	                 "floor":["##.",".##"],"maxPlayers":100,
 //	                 "spawns":[{"x":-5,"y":2.5,"heading":180}],
-//	                 "entities":[{"prefab":"garden-chair","x":5,"y":-2.5,"z":0,"heading":180}]},
+//	                 "entities":[{"prefab":"garden-chair","x":5,"y":-2.5,"z":0,"heading":180}],
+//	                 "pieces":[{"prefab":"stone-block","x":-5,"y":2.5,"z":0,"heading":90}]},
 //	     "prefabs":[{"name":"character","revision":1,"document":{...}},
-//	                {"name":"garden-chair","revision":4,"document":{...}}]}
+//	                {"name":"garden-chair","revision":4,"document":{...}},
+//	                {"name":"stone-block","revision":2,"document":{...}}]}
 //	    "prefabs" are the ones the map uses: the players' and those of the
-//	    entities it places (since plan step 6, 2026-12-05).
+//	    entities it places (since plan step 6, 2026-12-05) and of its pieces
+//	    (since 2026-12-06).
 //	304 when If-None-Match already names the current version: nothing changed,
 //	    no body. That is the usual answer, so asking every few seconds is cheap.
 //	404 when the realm has no world map.
@@ -86,7 +89,8 @@ type playedMap struct {
 	etag       string   // exodustWeb's version label (see the top of this file); "" for the built-in Z
 	maxPlayers int      // how many players one instance of it holds
 	content    *sim.Content
-	brains     []placedBrain // what drives its NPCs (brains.go); nil for the built-in Z
+	brains     []placedBrain   // what drives its NPCs (brains.go); nil for the built-in Z
+	mapJSON    json.RawMessage // the welcome's "map", encoded once (protocol.go, encodeMap)
 }
 
 // sameVersion reports whether m and o play the same thing: the same map at
@@ -98,7 +102,9 @@ func (m playedMap) sameVersion(o playedMap) bool {
 // builtInMap is the Tetris Z with the built-in prefabs, played when exodustWeb
 // has no map for us.
 func builtInMap() playedMap {
-	return playedMap{name: "Z", maxPlayers: defaultMaxPlayers, content: sim.DefaultContent()}
+	m := playedMap{name: "Z", maxPlayers: defaultMaxPlayers, content: sim.DefaultContent()}
+	m.mapJSON, _ = encodeMap(m.name, m.content) // plain numbers and strings: it can't fail (encodeWelcome would retry)
+	return m
 }
 
 func (m playedMap) builtIn() bool { return m.id == 0 }
@@ -232,8 +238,8 @@ func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error)
 
 	var answer worldMapResponse
 	// A 1 km map is about 40 KB of JSON, plus some 100 bytes per placed
-	// entity (1 MB for 10 000); 16 MB is a generous ceiling that stops a
-	// broken answer from eating all the memory.
+	// entity (1 MB for 10 000) and per piece (5 MB for 50 000); 16 MB is a
+	// generous ceiling that stops a broken answer from eating all the memory.
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&answer); err != nil {
 		return playedMap{}, false, fmt.Errorf("reading the map: %w", err)
 	}
@@ -282,6 +288,11 @@ func (a worldMapResponse) toPlayedMap() (playedMap, error) {
 		return playedMap{}, fmt.Errorf("map %q: %w", a.Name, err)
 	}
 
+	mapJSON, err := encodeMap(a.Name, content)
+	if err != nil {
+		return playedMap{}, fmt.Errorf("map %q: %w", a.Name, err)
+	}
+
 	prefabs := make([]string, 0, len(a.Prefabs))
 	for _, p := range a.Prefabs {
 		prefabs = append(prefabs, fmt.Sprintf("%s@%d", p.Name, p.Revision))
@@ -295,5 +306,6 @@ func (a worldMapResponse) toPlayedMap() (playedMap, error) {
 		maxPlayers: maxPlayers,
 		content:    content,
 		brains:     brains,
+		mapJSON:    mapJSON,
 	}, nil
 }

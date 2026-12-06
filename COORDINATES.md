@@ -10,7 +10,8 @@
 >   were made. The bullet on the yaw: Claude, 2026-12-05 (plan step 5). Prefabs measured facing
 >   south, boxes turned by quarter turns, and design numbers with three decimals: Claude's defaults,
 >   2026-12-05 (plan step 6). The compass and the stick in the yaw bullet: Claude, 2026-12-05 (plan
->   step 8, on Sergio's requests of 2026-12-02).
+>   step 8, on Sergio's requests of 2026-12-02). The paragraph on collision read from models:
+>   Claude, 2026-12-06 (pieces; Sergio chose Unreal's `UBX_` boxes that day).
 
 The one place that defines them. Every other file points here instead of repeating it.
 
@@ -49,6 +50,12 @@ world (x, y, z)  ->  Three.js (x, z, -y)
 
 No other client file thinks in Three.js axes. Blender is already Z-up with +Y north; its glTF
 exporter does the same conversion on export, so models arrive already in Three.js axes.
+
+One more reader of glTF axes, on the server side of the game maker: exodustWeb reads a piece's
+collision boxes from its `.glb` (`Models/GlbFile.cs`, since 2026-12-06) and turns glTF (x, y, z)
+into the world's (x, −z, y), facing south: west and east are glTF's x, bottom and top its y,
+south its largest z and north its smallest, negated. It writes the boxes of new pieces the other
+way round. Collision only; drawing still converts only in `coords.js`.
 
 Models are made facing south (−Y in Blender), towards the default camera: keshin-chibi and the
 garden chair both do. To draw an entity with heading `h`, `faceHeading` in `coords.js` turns its

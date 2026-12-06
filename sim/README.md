@@ -20,6 +20,9 @@
 >   in `spec.go` (Claude's defaults, listed in `../ARCHITECTURE.md` section 13).
 > - Updated by Claude on 2026-12-05 (plan step 7): brains' inputs addressed to the entity they
 >   drive (Sergio's choice that day, on Claude's options), `View` and `PlacedEntity`.
+> - Updated by Claude on 2026-12-06: `pieces.go`, the map's pieces baked into the static world
+>   (Sergio's choices that day, on Claude's options: baked, and a piece is a kind of prefab); their
+>   limits are Claude's defaults (`../ARCHITECTURE.md` section 13).
 
 The game: entities made from prefabs, their components, and the systems that run on them one
 tick at a time. `Tick(content, state, inputs)` changes the state in place. The design is in
@@ -49,8 +52,12 @@ Files:
 - `components.go`: `Transform`, `Body`, `Collider` (with its layer and mask), `Control`, `Visual`,
   `Mover`; the layers' names in design data.
 - `prefab.go`: `Prefab`, `Content` (the level, the prefabs, the prefab players spawn as, the spawn
-  points, the placed entities and what each changes of its prefab), and the built-in content
-  (`DefaultContent`: the Z, the two first prefabs and a garden chair).
+  points, the placed entities and what each changes of its prefab, the pieces, and the static
+  world), and the built-in content (`DefaultContent`: the Z, the two first prefabs and a garden
+  chair).
+- `pieces.go`: the map's pieces, static props baked into the static world (`staticWorld`: the
+  level's walls and floor plus the pieces' boxes, indexed by the level's cells). It is the
+  `physics.StaticWorld`. Which prefabs can be pieces (`canBePiece`).
 - `spec.go`: design data as exodustWeb makes it (`PrefabSpec`, `SpawnSpec`, `PlacementSpec`,
   `ContentSpec`, in whole thousandths: mm, g, thousandths of a degree) and `NewContent`, which
   checks it against sim's own limits and turns it into a `Content`; `facing`, which turns a box
@@ -60,8 +67,8 @@ Files:
   positions and velocities back, and who stands on something; `physicsConfig`, the engine's
   settings for the game.
 - `rules.go`: phase 5, the world rules: today the world edge.
-- `world.go`: the `Level`, built from the map's grid: its walls and its floor. It is the
-  `physics.StaticWorld`.
+- `world.go`: the `Level`, built from the map's grid: its walls and its floor, the grid's part of
+  the static world.
 - `buffer.go`: the input buffer (`takePress`).
 
 Today (plan step 6, 2026-12-05; none of it run yet):
@@ -89,3 +96,7 @@ Today (plan step 6, 2026-12-05; none of it run yet):
   (`../cmd/server/brains.go`) send them the same `Hold` inputs players send, addressed to the
   entity. sim cannot run a brain, and doesn't need to know one is there.
 - Layers and masks work; the pair filter is empty until the ghost rule. `Life` comes with damage.
+- Pieces (2026-12-06; not run yet): a map's static props, prefabs that can't change (no Control or
+  Mover, static, boxes on the world layer). Their boxes join the walls in the static world when
+  the content is built; they are never entities, and cost nothing per tick. A piece faces a
+  quarter turn; its collider may be several boxes (from its model, by exodustWeb).

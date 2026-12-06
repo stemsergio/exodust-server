@@ -26,10 +26,19 @@ type Prefab struct {
 	// don't get that component. Every entity also gets a Transform, set where
 	// it spawns.
 	Body     *Body
-	Collider *Collider
-	Control  *Control // a player or a brain drives it
+	Collider *Collider // nil too when it collides as several boxes: only a piece can
+	Control  *Control  // a player or a brain drives it
 	Visual   *Visual
 	Mover    *Mover // it walks under its own power
+
+	// As a piece (pieces.go): whether it may be one, its boxes facing south
+	// (none without a collider), and whether they block (its collider is
+	// active). onlyPiece: its collider is several boxes, which no entity can
+	// have, so it can only be a piece.
+	Piece      bool
+	PieceBoxes []physics.Box
+	PieceSolid bool
+	onlyPiece  bool
 }
 
 // Content is what an instance plays: the map and the prefabs its entities are
@@ -43,6 +52,11 @@ type Content struct {
 	Character PrefabID    // the prefab players spawn as (PlayerPrefab)
 	Spawns    []Spawn     // where players appear, taking turns; never empty
 	Placed    []Placement // the entities the world starts with
+	Pieces    []Piece     // the map's pieces, for the clients to draw (pieces.go)
+
+	// static is what physics moves bodies against: the level, and the boxes
+	// of the pieces, baked in once by NewContent (pieces.go).
+	static *staticWorld
 }
 
 // Spawn is a point where players appear, and the way they face there.

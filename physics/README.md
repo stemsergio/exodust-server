@@ -11,6 +11,8 @@
 > - "Files" written by Claude on 2026-12-04 with the code: M0 (plan step 2), the contract (plan
 >   step 3), and M1, M3 and M5 (plan step 4). Walls swept by the square footprint and the flat
 >   floor: Sergio's choices of option A that day, on Claude's options.
+> - The `StaticWorld` line updated by Claude on 2026-12-06: the map's pieces (Sergio's choice to
+>   bake them, that day). Physics itself did not change.
 
 Isaac is the game server's physics engine: generic, deterministic 3D physics. **It knows nothing
 about Exodust**: no players, no damage, no ghosts. It could be reused in another game or published
@@ -43,7 +45,8 @@ Files:
   lighter, a crowd of 264 at rest doesn't jitter, layers and the pair filter), plus the rest.
 
 Hooks the game provides (`sim/move.go` today):
-- `StaticWorld` — the map's walls and floor. `sim`'s `Level` implements it.
+- `StaticWorld` — the map's walls and floor, and since 2026-12-06 its pieces' boxes. `sim`
+  implements it (`sim/pieces.go`, with the `Level`'s walls inside).
 - `PairFilter(a, b) bool` — whether two bodies may collide, once their layers agree; symmetric.
   `sim` passes none yet; the ghost rule and immunity go there.
 - The contacts each step returns — `sim` will turn impulses into damage (M7).

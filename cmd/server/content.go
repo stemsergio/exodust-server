@@ -44,6 +44,19 @@ type mapDocument struct {
 	MaxPlayers    *int        `json:"maxPlayers"` // a pointer tells a missing field (use the default) from a real 0
 	Spawns        []spawnDoc  `json:"spawns"`
 	Entities      []entityDoc `json:"entities"`
+	Pieces        []pieceDoc  `json:"pieces"` // since 2026-12-06 (sim/pieces.go); an optional field, so still version 2
+}
+
+// pieceDoc is a piece the map places: its prefab's name, where (metres; z up
+// from the floor), its heading (0, 90, 180 or 270 degrees) and the switches it
+// changes (visible, active; a piece has no gravity).
+type pieceDoc struct {
+	Prefab    string        `json:"prefab"`
+	X         json.Number   `json:"x"`
+	Y         json.Number   `json:"y"`
+	Z         json.Number   `json:"z"`
+	Heading   json.Number   `json:"heading"`
+	Overrides *overridesDoc `json:"overrides"`
 }
 
 // spawnDoc is a spawn point: metres east and north, a compass heading in degrees.
@@ -120,12 +133,23 @@ type colliderDoc struct {
 	North        json.Number `json:"north"`
 	Bottom       json.Number `json:"bottom"`
 	Top          json.Number `json:"top"`
+	Boxes        []boxDoc    `json:"boxes"` // shape "boxes": a piece's, from its model
 	Layer        string      `json:"layer"`
 	CollidesWith []string    `json:"collidesWith"`
 	Friction     json.Number `json:"friction"`
 	Restitution  json.Number `json:"restitution"`
 	Active       bool        `json:"active"`
 	Zone         bool        `json:"zone"`
+}
+
+// boxDoc is one box of a "boxes" collider, in metres from the origin, facing south.
+type boxDoc struct {
+	West   json.Number `json:"west"`
+	East   json.Number `json:"east"`
+	South  json.Number `json:"south"`
+	North  json.Number `json:"north"`
+	Bottom json.Number `json:"bottom"`
+	Top    json.Number `json:"top"`
 }
 
 type visualDoc struct {
@@ -176,6 +200,20 @@ func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
 		}
 		spec.Placed = append(spec.Placed, ps)
 	}
+	for i, p := range a.Document.Pieces {
+		what := fmt.Sprintf("piece %d", i+1)
+		ps := sim.PieceSpec{
+			Prefab:          p.Prefab,
+			XMM:             r.milli(p.X, what, "x", required),
+			YMM:             r.milli(p.Y, what, "y", required),
+			ZMM:             r.milli(p.Z, what, "z", optional),
+			HeadingMilliDeg: r.milli(p.Heading, what, "heading", optional),
+		}
+		if o := p.Overrides; o != nil {
+			ps.Visible, ps.Active = o.Visible, o.Active
+		}
+		spec.Pieces = append(spec.Pieces, ps)
+	}
 	return spec, r.err
 }
 
@@ -214,6 +252,18 @@ func (p prefabEntry) spec() (sim.PrefabSpec, error) {
 			cs.NorthMM = r.milli(c.North, "collider", "north", required)
 			cs.BottomMM = r.milli(c.Bottom, "collider", "bottom", required)
 			cs.TopMM = r.milli(c.Top, "collider", "top", required)
+		case "boxes":
+			for i, b := range c.Boxes {
+				what := fmt.Sprintf("collider box %d", i+1)
+				cs.Boxes = append(cs.Boxes, sim.BoxSpec{
+					WestMM:   r.milli(b.West, what, "west", required),
+					EastMM:   r.milli(b.East, what, "east", required),
+					SouthMM:  r.milli(b.South, what, "south", required),
+					NorthMM:  r.milli(b.North, what, "north", required),
+					BottomMM: r.milli(b.Bottom, what, "bottom", required),
+					TopMM:    r.milli(b.Top, what, "top", required),
+				})
+			}
 		}
 		ps.Collider = cs
 	}
