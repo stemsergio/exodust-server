@@ -1,18 +1,35 @@
 # sim
 
-> **Authorship** (marked by Claude on 2026-12-04; "Alguien" = not known yet, to ask Sergio)
-> - Original text (rules, what sim owns, order per tick): Alguien.
-> - "Today, before `physics` exists": Claude, 2026-11-26 to 2026-12-03. The choices in it are
->   Claude's unless marked: one chair per account and auto-reconnect window (Sergio), grid maps from
->   the editor (Sergio), stopgap movement and collisions (Claude, to be replaced by Isaac).
+> **Authorship** (first marked by Claude on 2026-12-04; the first author confirmed by Sergio on
+> 2026-12-05)
+> - Original text (the rules, what sim owns): Claude, 2026-10-08, in a session that is no longer on
+>   Sergio's machine; the rules were Claude's proposals, accepted by Sergio.
+> - Rewritten by Claude on 2026-12-04 (plan step 3), when the chairs became entities: "Files" and
+>   "Today". The choices behind them: entities, prefabs, one array per component, the tick in place
+>   with phases, brains outside the tick, prefabs built into Go until step 6 (Sergio, on Claude's
+>   options, 2026-12-03 and 04); one Character per account and the 60 s reconnect window (Sergio);
+>   grid maps from the editor (Sergio); ids with generations, and the garden chair standing in the
+>   last floor cell (Claude's defaults, listed in `../ARCHITECTURE.md` section 13).
+> - Updated by Claude on 2026-12-04 (plan step 4): "Files" and "Today", for physics M1, M3 and M5
+>   and the world edge. Walls swept and the flat floor: Sergio chose option A both times.
+> - Updated by Claude on 2026-12-05 (plan step 5): the character controller, keys relative to
+>   where the player looks, and facing where you walk (Sergio's controls of 2026-12-02).
+> - Updated by Claude on 2026-12-05 (plan step 6): `spec.go`, design data from exodustWeb, and the
+>   collisions switch gone (both in the plan Sergio accepted); the players' prefab named
+>   `character`, design numbers as whole thousandths, boxes turned by quarter turns and the limits
+>   in `spec.go` (Claude's defaults, listed in `../ARCHITECTURE.md` section 13).
+> - Updated by Claude on 2026-12-05 (plan step 7): brains' inputs addressed to the entity they
+>   drive (Sergio's choice that day, on Claude's options), `View` and `PlacedEntity`.
 
-The game as a pure function: `Tick(level, state, inputs) -> state`.
+The game: entities made from prefabs, their components, and the systems that run on them one
+tick at a time. `Tick(content, state, inputs)` changes the state in place. The design is in
+`../ARCHITECTURE.md`.
 
 Rules:
 - Imports only the standard library and `physics`. Never network, DB or `cmd/`.
-- Fixed-point integer math. No floats in simulation state.
+- Fixed-point integer math, from `physics`. No floats in simulation state.
 - Deterministic: no randomness without a seed in state, no time.Now(), no unsorted map iteration.
-- ECS: entity = id, component = flat data, system = function.
+- ECS: entity = id, component = flat data in its own array, system = function.
 
 Owns everything that is Exodust-specific:
 - Input → movement intent, skills, attacks.
@@ -20,27 +37,55 @@ Owns everything that is Exodust-specific:
 - Impact damage, computed from the contacts and impulses `physics` reports.
 - Kill attribution, health, death, respawn.
 
-Order per tick:
-1. Apply inputs (movement intent, skill casts)
-2. `physics.Step` (integrate, collide, resolve, sweep projectiles, raycasts)
-3. Read contacts and hits → damage, deaths, ghost relations
+Files:
+- `sim.go`: `Tick` and its phases (1 inputs → Control, 2 intent → velocity, 3 physics, 4 contacts →
+  rules, 5 world rules, 6 life cycle); the inputs `Join`, `Leave`, `Hold`. A player's `Hold` names
+  the player; a brain's names the entity it drives (`Input.Entity`), and is refused for anything a
+  player drives.
+- `entity.go`: the `State`: one array per component, slots with generations (`EntityID`), `spawn`,
+  `despawn`, `Clone`, and what the server may read (`AppendVisible`, `View`, `HasPlayer`,
+  `Players`). `PlacedEntity(i)` is the id `NewState` gives the map's i-th placed entity: the
+  server hands it to that entity's brain.
+- `components.go`: `Transform`, `Body`, `Collider` (with its layer and mask), `Control`, `Visual`,
+  `Mover`; the layers' names in design data.
+- `prefab.go`: `Prefab`, `Content` (the level, the prefabs, the prefab players spawn as, the spawn
+  points, the placed entities and what each changes of its prefab), and the built-in content
+  (`DefaultContent`: the Z, the two first prefabs and a garden chair).
+- `spec.go`: design data as exodustWeb makes it (`PrefabSpec`, `SpawnSpec`, `PlacementSpec`,
+  `ContentSpec`, in whole thousandths: mm, g, thousandths of a degree) and `NewContent`, which
+  checks it against sim's own limits and turns it into a `Content`; `facing`, which turns a box
+  collider to face its entity's heading.
+- `move.go`: phases 2 and 3: held keys and yaw → the way to walk → `physics.Walk` (the character
+  controller) and the heading turned toward it; then every body → `physics.Space.Step` →
+  positions and velocities back, and who stands on something; `physicsConfig`, the engine's
+  settings for the game.
+- `rules.go`: phase 5, the world rules: today the world edge.
+- `world.go`: the `Level`, built from the map's grid: its walls and its floor. It is the
+  `physics.StaticWorld`.
+- `buffer.go`: the input buffer (`takePress`).
 
-Today, before `physics` exists:
-- One chair per player. Inputs: `Join`, `Leave`, `Hold` (keys held now + keys pressed since
-  the last tick).
-- Disconnecting (`Leave`) does not remove the chair: it stays still and vulnerable for
-  `ReconnectTicks` (60 s). A `Join` in time takes it back where it is; after that it is removed.
-  Only in memory: restarting the server still loses everything (persistence = exodustWeb, later).
-- `buffer.go`: a press waits up to `BufferTicks` (200 ms) for an action to use it, once.
-  Held = state (walk, block); press = event (attack, jump). Nothing uses presses yet.
-- `move.go`: held arrows → 2 m/s, no acceleration; rectangle (AABB) walls, axis by axis, so
-  chairs slide along walls. Swept (continuous): each axis looks ahead for the nearest wall, so no
-  speed tunnels through one. Chairs pass through each other: whether players collide is the
-  ghost rule's call (physics M5).
-- `world.go`: the `Level`, built by `NewLevel(LevelConfig{...})` from a grid of rows (`"#"` floor,
-  `"."` empty) made in exodustWeb's map editor; up to 1 km per side. `NoCollisions` makes chairs
-  pass through walls, stopped only by the edge of the grid. Walls and spawn points are derived from the
-  grid, and walls are kept per cell so `wallsNear` (the broadphase) only looks at the cells around
-  a chair. `DefaultLevel` is the Tetris Z, for when there is no map. Plus the chair's size.
-  The level is static: it lives outside `State`, and `Tick` only reads it.
-- `fixed.go`: only the fixed-point helpers the chair needs. The real math library is physics M0.
+Today (plan step 6, 2026-12-05; none of it run yet):
+- Prefabs and maps come from exodustWeb's game maker as design data, which `NewContent` checks:
+  prefabs by name, players as the one called `character` (it must have a Control), spawn points
+  over the floor (none: the middle of every floor cell, facing south), placed entities inside the
+  map, each able to switch its prefab's `visible`, `active` and `gravity`. A box collider turns by
+  the quarter turn nearest to its entity's heading: physics boxes never turn.
+- Built in, for when exodustWeb has no map (`DefaultContent`): `character`, a 60 kg dynamic
+  capsule drawn with keshin-chibi, and `garden-chair`, a static prop standing in the middle of the
+  Z's last floor cell. exodustWeb seeds the same two.
+- One Character per player. Disconnecting (`Leave`) does not remove it: it stays still and
+  vulnerable for `ReconnectTicks` (60 s). A `Join` in time takes it back where it is; after that it
+  is removed. Only in memory: restarting the server still loses everything (persistence =
+  exodustWeb, later).
+- Movement: forward, back, left and right are relative to where the player looks (their yaw).
+  The character controller (`Mover` + `physics.Walk`) gets a Character to 2 m/s in 4 ticks and
+  stops it in 3; it never cancels a push, and in the air it controls only 30 %. Characters turn
+  to face where they walk, 720° per second. Gravity holds them on the floor; walls stop them by an
+  exact sweep, and they block each other and the chair, pushing by mass.
+- The world edge brings a Character that leaves the map (or falls 10 m) back to a spawn point, and
+  removes anything else.
+- Solid walls always block: the per-map collisions switch went away in step 6.
+- NPCs (step 7) are placed entities with a Control that no player drives: brains in the server
+  (`../cmd/server/brains.go`) send them the same `Hold` inputs players send, addressed to the
+  entity. sim cannot run a brain, and doesn't need to know one is there.
+- Layers and masks work; the pair filter is empty until the ghost rule. `Life` comes with damage.

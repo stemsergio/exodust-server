@@ -1,0 +1,299 @@
+package main
+
+// The game maker's documents as exodustWeb sends them, and how they become
+// what sim checks and plays (plan step 6, 2026-12-05).
+//
+// exodustWeb's side of this contract: Models/MapDocument.cs and
+// Models/PrefabDocument.cs (the documents) and Controllers/InternalMapsController.cs
+// (the answer that carries them, see mapsource.go). Change both sides together.
+//
+// The numbers in the documents are designers' numbers: metres, kilograms,
+// seconds and degrees, with at most three decimals. They are read here
+// exactly, as whole thousandths (millimetres, grams...), never through a
+// float: json.Number keeps each number's text, and parseMilli reads it. A
+// float could round differently on another machine, and sim must not.
+//
+// This file only reads. Every rule about what the numbers may be lives in sim
+// (spec.go), which checks it all again: the server never trusts what it
+// receives.
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"exodust/server/sim"
+)
+
+const (
+	// The document versions this server reads. A newer one means exodustWeb
+	// changed a format: update this file first.
+	mapSchemaVersion    = 2
+	prefabSchemaVersion = 1
+)
+
+// mapDocument mirrors MapDocument.cs. Fields this server doesn't use are
+// skipped by the JSON decoder.
+type mapDocument struct {
+	SchemaVersion int         `json:"schemaVersion"`
+	CellSizeMM    int64       `json:"cellSizeMm"`
+	Width         int         `json:"width"`
+	Depth         int         `json:"depth"`
+	Floor         []string    `json:"floor"`
+	MaxPlayers    *int        `json:"maxPlayers"` // a pointer tells a missing field (use the default) from a real 0
+	Spawns        []spawnDoc  `json:"spawns"`
+	Entities      []entityDoc `json:"entities"`
+}
+
+// spawnDoc is a spawn point: metres east and north, a compass heading in degrees.
+type spawnDoc struct {
+	X       json.Number `json:"x"`
+	Y       json.Number `json:"y"`
+	Heading json.Number `json:"heading"`
+}
+
+// entityDoc is an entity the map places: its prefab's name, where (metres; z
+// up from the floor), its heading (degrees), the switches it changes, and the
+// brain that drives it, if any (plan step 7; brains.go).
+type entityDoc struct {
+	Prefab    string        `json:"prefab"`
+	X         json.Number   `json:"x"`
+	Y         json.Number   `json:"y"`
+	Z         json.Number   `json:"z"`
+	Heading   json.Number   `json:"heading"`
+	Overrides *overridesDoc `json:"overrides"`
+	Brain     *brainDoc     `json:"brain"`
+}
+
+// brainDoc mirrors MapBrain in MapDocument.cs.
+type brainDoc struct {
+	Kind   string      `json:"kind"`   // "wander" or "patrol"
+	Wait   json.Number `json:"wait"`   // seconds at each point
+	Radius json.Number `json:"radius"` // wander: metres from home
+	Route  []pointDoc  `json:"route"`  // patrol
+	Loop   *bool       `json:"loop"`   // patrol; missing: true
+}
+
+// pointDoc is a point on the floor, in metres.
+type pointDoc struct {
+	X json.Number `json:"x"`
+	Y json.Number `json:"y"`
+}
+
+type overridesDoc struct {
+	Visible *bool `json:"visible"`
+	Active  *bool `json:"active"`
+	Gravity *bool `json:"gravity"`
+}
+
+// prefabEntry is one prefab in exodustWeb's answer.
+type prefabEntry struct {
+	Name     string         `json:"name"`
+	Revision int            `json:"revision"`
+	Document prefabDocument `json:"document"`
+}
+
+// prefabDocument mirrors PrefabDocument.cs. A missing component is nil.
+type prefabDocument struct {
+	SchemaVersion int          `json:"schemaVersion"`
+	Body          *bodyDoc     `json:"body"`
+	Collider      *colliderDoc `json:"collider"`
+	Control       *struct{}    `json:"control"` // no settings: being there is what counts
+	Visual        *visualDoc   `json:"visual"`
+	Mover         *moverDoc    `json:"mover"`
+}
+
+type bodyDoc struct {
+	Mode    string      `json:"mode"`
+	Mass    json.Number `json:"mass"` // kg; dynamic bodies only
+	Gravity bool        `json:"gravity"`
+}
+
+type colliderDoc struct {
+	Shape        string      `json:"shape"`
+	Radius       json.Number `json:"radius"` // a capsule, metres
+	Height       json.Number `json:"height"`
+	West         json.Number `json:"west"` // a box, metres from the origin
+	East         json.Number `json:"east"`
+	South        json.Number `json:"south"`
+	North        json.Number `json:"north"`
+	Bottom       json.Number `json:"bottom"`
+	Top          json.Number `json:"top"`
+	Layer        string      `json:"layer"`
+	CollidesWith []string    `json:"collidesWith"`
+	Friction     json.Number `json:"friction"`
+	Restitution  json.Number `json:"restitution"`
+	Active       bool        `json:"active"`
+	Zone         bool        `json:"zone"`
+}
+
+type visualDoc struct {
+	Model   string `json:"model"`
+	Visible bool   `json:"visible"`
+}
+
+type moverDoc struct {
+	Speed        json.Number `json:"speed"`        // m/s
+	Acceleration json.Number `json:"acceleration"` // m/s²
+	Deceleration json.Number `json:"deceleration"` // m/s²
+	AirControl   json.Number `json:"airControl"`   // 0 to 1
+	TurnRate     json.Number `json:"turnRate"`     // degrees per second
+}
+
+// contentSpec turns exodustWeb's answer into the design sim checks and plays,
+// on lv, the map's grid (already built).
+func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
+	spec := sim.ContentSpec{Level: lv}
+	for _, p := range a.Prefabs {
+		ps, err := p.spec()
+		if err != nil {
+			return sim.ContentSpec{}, fmt.Errorf("prefab %q: %w", p.Name, err)
+		}
+		spec.Prefabs = append(spec.Prefabs, ps)
+	}
+
+	var r reader
+	for i, sp := range a.Document.Spawns {
+		what := fmt.Sprintf("spawn point %d", i+1)
+		spec.Spawns = append(spec.Spawns, sim.SpawnSpec{
+			XMM:             r.milli(sp.X, what, "x", required),
+			YMM:             r.milli(sp.Y, what, "y", required),
+			HeadingMilliDeg: r.milli(sp.Heading, what, "heading", optional),
+		})
+	}
+	for i, e := range a.Document.Entities {
+		what := fmt.Sprintf("entity %d", i+1)
+		ps := sim.PlacementSpec{
+			Prefab:          e.Prefab,
+			XMM:             r.milli(e.X, what, "x", required),
+			YMM:             r.milli(e.Y, what, "y", required),
+			ZMM:             r.milli(e.Z, what, "z", optional),
+			HeadingMilliDeg: r.milli(e.Heading, what, "heading", optional),
+		}
+		if o := e.Overrides; o != nil {
+			ps.Visible, ps.Active, ps.Gravity = o.Visible, o.Active, o.Gravity
+		}
+		spec.Placed = append(spec.Placed, ps)
+	}
+	return spec, r.err
+}
+
+// spec turns one prefab's document into its design.
+func (p prefabEntry) spec() (sim.PrefabSpec, error) {
+	d := p.Document
+	if d.SchemaVersion != prefabSchemaVersion {
+		return sim.PrefabSpec{}, fmt.Errorf("document version %d; this server reads version %d", d.SchemaVersion, prefabSchemaVersion)
+	}
+	var r reader
+	ps := sim.PrefabSpec{Name: p.Name, Control: d.Control != nil}
+	if b := d.Body; b != nil {
+		ps.Body = &sim.BodySpec{Mode: b.Mode, Gravity: b.Gravity}
+		if b.Mode == "dynamic" {
+			ps.Body.MassG = r.milli(b.Mass, "body", "mass", required) // thousandths of a kg: grams
+		}
+	}
+	if c := d.Collider; c != nil {
+		cs := &sim.ColliderSpec{
+			Shape:            c.Shape,
+			Layer:            c.Layer,
+			CollidesWith:     c.CollidesWith,
+			FrictionMilli:    r.milli(c.Friction, "collider", "friction", optional),
+			RestitutionMilli: r.milli(c.Restitution, "collider", "restitution", optional),
+			Active:           c.Active,
+			Zone:             c.Zone,
+		}
+		switch c.Shape { // another shape: sim refuses it, by name
+		case "capsule":
+			cs.RadiusMM = r.milli(c.Radius, "collider", "radius", required)
+			cs.HeightMM = r.milli(c.Height, "collider", "height", required)
+		case "box":
+			cs.WestMM = r.milli(c.West, "collider", "west", required)
+			cs.EastMM = r.milli(c.East, "collider", "east", required)
+			cs.SouthMM = r.milli(c.South, "collider", "south", required)
+			cs.NorthMM = r.milli(c.North, "collider", "north", required)
+			cs.BottomMM = r.milli(c.Bottom, "collider", "bottom", required)
+			cs.TopMM = r.milli(c.Top, "collider", "top", required)
+		}
+		ps.Collider = cs
+	}
+	if v := d.Visual; v != nil {
+		ps.Visual = &sim.VisualSpec{Model: v.Model, Visible: v.Visible}
+	}
+	if m := d.Mover; m != nil {
+		ps.Mover = &sim.MoverSpec{
+			SpeedMM:         r.milli(m.Speed, "mover", "speed", required),
+			AccelMM:         r.milli(m.Acceleration, "mover", "acceleration", required),
+			DecelMM:         r.milli(m.Deceleration, "mover", "deceleration", required),
+			AirControlMilli: r.milli(m.AirControl, "mover", "airControl", optional),
+			TurnMilliDeg:    r.milli(m.TurnRate, "mover", "turnRate", optional),
+		}
+	}
+	return ps, r.err
+}
+
+// Whether a number may be missing (then it is 0) or not.
+const (
+	required = false
+	optional = true
+)
+
+// reader reads design numbers and keeps the first problem, so that a whole
+// document reads as a list of fields rather than a ladder of ifs. Its zero
+// value is ready; once it has failed, it reads everything as 0.
+type reader struct{ err error }
+
+// milli reads field of part (for the error message) as whole thousandths.
+func (r *reader) milli(n json.Number, part, field string, mayBeMissing bool) int64 {
+	if r.err != nil {
+		return 0
+	}
+	if n == "" {
+		if !mayBeMissing {
+			r.err = fmt.Errorf("%s: %s is missing", part, field)
+		}
+		return 0
+	}
+	v, ok := parseMilli(string(n))
+	if !ok {
+		r.err = fmt.Errorf("%s: %s is %s; want a number with at most 3 decimals", part, field, n)
+	}
+	return v
+}
+
+// parseMilli reads a decimal number with at most three decimals as whole
+// thousandths, exactly: "1.5" -> 1500, "-0.288" -> -288, "60" -> 60000. It
+// refuses anything else: exponents, a fourth decimal, more than 12 digits
+// before the point (a trillion metres is far past every limit, and keeps the
+// result well inside an int64).
+func parseMilli(s string) (int64, bool) {
+	negative := strings.HasPrefix(s, "-")
+	whole, fraction, dot := strings.Cut(strings.TrimPrefix(s, "-"), ".")
+	if whole == "" || len(whole) > 12 || !digits(whole) || (dot && (fraction == "" || len(fraction) > 3 || !digits(fraction))) {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	for i := range 3 {
+		v *= 10
+		if i < len(fraction) {
+			v += int64(fraction[i] - '0')
+		}
+	}
+	if negative {
+		v = -v
+	}
+	return v, true
+}
+
+// digits reports whether s is only the digits 0 to 9.
+func digits(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}

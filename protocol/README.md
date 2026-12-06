@@ -1,0 +1,19 @@
+# protocol
+
+> **Authorship**: text by Claude, 2026-12-05 (plan step 9). The package exists so that the load bot
+> reads snapshots with the same code the server writes them with: Sergio's choice that day, on
+> Claude's options. Deltas against the last snapshot sent, a binary format of our own and 30
+> snapshots a second are Sergio's choices too; the layout of the bytes is Claude's.
+
+The messages between the game server and its clients: the browser game (exodustWeb's
+`wwwroot/game/net.js` and `snapshot.js`) and the load bot (`../cmd/loadbot`). Defined once, here;
+the browser mirrors them by hand. Change every reader together, and `Version` with them.
+
+- `protocol.go`: the whole conversation, in its doc comment: the token, `Input`, `Welcome`, the
+  closing codes and the version (4).
+- `snapshot.go`: the binary snapshot: what changed near a player's Character since the snapshot
+  before. `AppendSnapshot` writes one, `ReadSnapshot` reads one and refuses anything malformed.
+- `snapshot_test.go`: what is written reads back the same, its sizes, and that cut or broken
+  messages are errors.
+
+Imports nothing from the project, so any client can use it.

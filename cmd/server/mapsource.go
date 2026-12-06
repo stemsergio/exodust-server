@@ -14,19 +14,30 @@ package main
 //	X-Game-Server-Key: {GAME_SERVER_API_KEY}
 //	If-None-Match: "realm1-map7-rev3"      (from the second request on)
 //
-// exodustWeb (InternalMapsController; "document" is MapDocument.cs) answers:
+// exodustWeb (InternalMapsController; "document" is MapDocument.cs, each
+// prefab's "document" PrefabDocument.cs; content.go reads them) answers:
 //
-//	200 + ETag: "realm1-map7-rev3"
+//	200 + ETag: "realm1-map7-rev3-prefabs0a1b2c3d4e5f6a7b"
 //	    {"id":7,"name":"Arena","revision":3,
-//	     "document":{"schemaVersion":1,"cellSizeMm":5000,"width":3,"depth":2,
-//	                 "floor":["##.",".##"],"maxPlayers":100,"collisions":true}}
+//	     "document":{"schemaVersion":2,"cellSizeMm":5000,"width":3,"depth":2,
+//	                 "floor":["##.",".##"],"maxPlayers":100,
+//	                 "spawns":[{"x":-5,"y":2.5,"heading":180}],
+//	                 "entities":[{"prefab":"garden-chair","x":5,"y":-2.5,"z":0,"heading":180}]},
+//	     "prefabs":[{"name":"character","revision":1,"document":{...}},
+//	                {"name":"garden-chair","revision":4,"document":{...}}]}
+//	    "prefabs" are the ones the map uses: the players' and those of the
+//	    entities it places (since plan step 6, 2026-12-05).
 //	304 when If-None-Match already names the current version: nothing changed,
 //	    no body. That is the usual answer, so asking every few seconds is cheap.
 //	404 when the realm has no world map.
 //
 // An ETag is HTTP's version label for a resource: a quoted string that changes
-// whenever the resource does. Here it changes when another map is chosen, or
-// when the same map is saved again (its revision goes up).
+// whenever the resource does. Here it changes when another map is chosen, when
+// the same map is saved again (its revision goes up), and when any prefab is
+// created, saved or deleted: even one the map doesn't use, since telling
+// which ones it uses would cost exodustWeb a read of the whole map on every
+// ask. So a new label alone doesn't reload anything: nextMap compares the
+// revisions of the map and of the prefabs it uses.
 
 import (
 	"encoding/json"
@@ -35,6 +46,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,10 +54,6 @@ import (
 )
 
 const (
-	// supportedSchemaVersion is the map document version this server reads.
-	// A newer one means exodustWeb changed the format: update this file first.
-	supportedSchemaVersion = 1
-
 	// defaultMaxPlayers is how many players an instance holds when its map
 	// doesn't say (maps saved before the setting existed, and the built-in Z).
 	defaultMaxPlayers = 100
@@ -59,42 +67,38 @@ const (
 // Different from "couldn't ask": that keeps the current map.
 var errNoWorldMap = errors.New("exodustWeb has no world map for this realm")
 
-// mapDocument mirrors MapDocument.cs in exodustWeb. Fields this server does not
-// use yet (objects, conditions...) are simply skipped by the JSON decoder.
-type mapDocument struct {
-	SchemaVersion int      `json:"schemaVersion"`
-	CellSizeMM    int64    `json:"cellSizeMm"`
-	Width         int      `json:"width"`
-	Depth         int      `json:"depth"`
-	Floor         []string `json:"floor"`
-
-	// Settings added later. Pointers tell a missing field (nil: use the
-	// default) apart from a real 0 or false.
-	MaxPlayers *int  `json:"maxPlayers"`
-	Collisions *bool `json:"collisions"`
-}
-
 // worldMapResponse is exodustWeb's whole answer.
 type worldMapResponse struct {
-	ID       int         `json:"id"`
-	Name     string      `json:"name"`
-	Revision int         `json:"revision"`
-	Document mapDocument `json:"document"`
+	ID       int           `json:"id"`
+	Name     string        `json:"name"`
+	Revision int           `json:"revision"`
+	Document mapDocument   `json:"document"`
+	Prefabs  []prefabEntry `json:"prefabs"`
 }
 
-// playedMap is a map ready to play: its level and its settings.
+// playedMap is a map ready to play: its content (the level, the prefabs, the
+// spawn points and the placed entities) and its settings.
 type playedMap struct {
-	id         int    // exodustWeb's id for it; 0 for the built-in Z
+	id         int // exodustWeb's id for it; 0 for the built-in Z
 	name       string
 	revision   int
-	etag       string // exodustWeb's version label (see the top of this file); "" for the built-in Z
-	maxPlayers int    // how many players one instance of it holds
-	level      *sim.Level
+	prefabs    []string // the revisions of the prefabs it uses, "name@revision", sorted; nil for the built-in Z
+	etag       string   // exodustWeb's version label (see the top of this file); "" for the built-in Z
+	maxPlayers int      // how many players one instance of it holds
+	content    *sim.Content
+	brains     []placedBrain // what drives its NPCs (brains.go); nil for the built-in Z
 }
 
-// builtInMap is the Tetris Z, played when exodustWeb has no map for us.
+// sameVersion reports whether m and o play the same thing: the same map at
+// the same revision, with the same prefabs at the same revisions.
+func (m playedMap) sameVersion(o playedMap) bool {
+	return m.id == o.id && m.revision == o.revision && slices.Equal(m.prefabs, o.prefabs)
+}
+
+// builtInMap is the Tetris Z with the built-in prefabs, played when exodustWeb
+// has no map for us.
 func builtInMap() playedMap {
-	return playedMap{name: "Z", maxPlayers: defaultMaxPlayers, level: sim.DefaultLevel()}
+	return playedMap{name: "Z", maxPlayers: defaultMaxPlayers, content: sim.DefaultContent()}
 }
 
 func (m playedMap) builtIn() bool { return m.id == 0 }
@@ -177,8 +181,9 @@ func nextMap(current, fetched playedMap, unchanged bool, err error) (next played
 		// Couldn't ask (exodustWeb restarting, network...), or nothing
 		// changed: keep playing. An outage must not kick everyone.
 		return current, false
-	case fetched.id == current.id && fetched.revision == current.revision:
-		// The same version under a new label: nothing to reload.
+	case fetched.sameVersion(current):
+		// The same version under a new label (a prefab this map doesn't use
+		// changed, say): nothing to reload.
 		current.etag = fetched.etag
 		return current, false
 	default:
@@ -189,7 +194,8 @@ func nextMap(current, fetched playedMap, unchanged bool, err error) (next played
 // fetch asks exodustWeb for the realm's world map. With etag set, exodustWeb
 // answers 304 if the map is still that version, and fetch reports unchanged.
 // The answer is checked like any input from outside: the right status, the
-// right version, settings in range, a grid that sim.NewLevel accepts.
+// right versions, settings in range, a grid that sim.NewLevel accepts, and
+// prefabs, spawn points and entities that sim.NewContent accepts.
 func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error) {
 	if !src.configured() {
 		return playedMap{}, false, errors.New("EXODUST_WEB_URL or GAME_SERVER_API_KEY is not set")
@@ -225,8 +231,9 @@ func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error)
 	}
 
 	var answer worldMapResponse
-	// A 1 km map is about 40 KB of JSON; 16 MB is a generous ceiling that
-	// stops a broken answer from eating all the memory.
+	// A 1 km map is about 40 KB of JSON, plus some 100 bytes per placed
+	// entity (1 MB for 10 000); 16 MB is a generous ceiling that stops a
+	// broken answer from eating all the memory.
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&answer); err != nil {
 		return playedMap{}, false, fmt.Errorf("reading the map: %w", err)
 	}
@@ -241,9 +248,9 @@ func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error)
 // toPlayedMap checks exodustWeb's answer and builds the map to play.
 func (a worldMapResponse) toPlayedMap() (playedMap, error) {
 	doc := a.Document
-	if doc.SchemaVersion != supportedSchemaVersion {
+	if doc.SchemaVersion != mapSchemaVersion {
 		return playedMap{}, fmt.Errorf("map %q has document version %d; this server reads version %d",
-			a.Name, doc.SchemaVersion, supportedSchemaVersion)
+			a.Name, doc.SchemaVersion, mapSchemaVersion)
 	}
 	if len(doc.Floor) != doc.Depth || len(doc.Floor) == 0 || len(doc.Floor[0]) != doc.Width {
 		return playedMap{}, fmt.Errorf("map %q says it is %d x %d cells, but its floor isn't", a.Name, doc.Width, doc.Depth)
@@ -253,14 +260,40 @@ func (a worldMapResponse) toPlayedMap() (playedMap, error) {
 	if doc.MaxPlayers != nil {
 		maxPlayers = *doc.MaxPlayers
 	}
-	if maxPlayers < 1 {
-		return playedMap{}, fmt.Errorf("map %q holds %d players; it must hold at least 1", a.Name, maxPlayers)
+	if maxPlayers < 1 || maxPlayers > sim.MaxPlayersPerInstance {
+		return playedMap{}, fmt.Errorf("map %q holds %d players; it must hold 1 to %d",
+			a.Name, maxPlayers, sim.MaxPlayersPerInstance)
 	}
-	collisions := doc.Collisions == nil || *doc.Collisions // missing: on
 
-	level, err := sim.NewLevel(sim.LevelConfig{Rows: doc.Floor, CellMM: doc.CellSizeMM, NoCollisions: !collisions})
+	level, err := sim.NewLevel(sim.LevelConfig{Rows: doc.Floor, CellMM: doc.CellSizeMM})
 	if err != nil {
 		return playedMap{}, fmt.Errorf("map %q: %w", a.Name, err)
 	}
-	return playedMap{id: a.ID, name: a.Name, revision: a.Revision, maxPlayers: maxPlayers, level: level}, nil
+	spec, err := a.contentSpec(level)
+	if err != nil {
+		return playedMap{}, fmt.Errorf("map %q: %w", a.Name, err)
+	}
+	content, err := sim.NewContent(spec)
+	if err != nil {
+		return playedMap{}, fmt.Errorf("map %q: %w", a.Name, err)
+	}
+	brains, err := brainsOf(doc, content)
+	if err != nil {
+		return playedMap{}, fmt.Errorf("map %q: %w", a.Name, err)
+	}
+
+	prefabs := make([]string, 0, len(a.Prefabs))
+	for _, p := range a.Prefabs {
+		prefabs = append(prefabs, fmt.Sprintf("%s@%d", p.Name, p.Revision))
+	}
+	slices.Sort(prefabs)
+	return playedMap{
+		id:         a.ID,
+		name:       a.Name,
+		revision:   a.Revision,
+		prefabs:    prefabs,
+		maxPlayers: maxPlayers,
+		content:    content,
+		brains:     brains,
+	}, nil
 }

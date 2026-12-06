@@ -8,6 +8,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"exodust/server/physics"
 	"exodust/server/sim"
 )
 
@@ -29,9 +30,11 @@ const (
 )
 
 type instance struct {
-	id     int
-	kind   instanceKind
-	played playedMap // never changes: another map means another instance
+	id      int
+	kind    instanceKind
+	played  playedMap    // never changes: another map means another instance
+	content *sim.Content // the map and the prefabs played; never changes either
+	brains  *brainHost   // what drives its NPCs, in a goroutine of its own (brains.go); nil without any
 
 	join  chan joinRequest
 	leave chan *client
@@ -55,16 +58,21 @@ type closeOrder struct {
 // newInstance starts an instance playing m, with its loop in a new goroutine.
 func newInstance(id int, kind instanceKind, m playedMap) *instance {
 	inst := &instance{
-		id:     id,
-		kind:   kind,
-		played: m,
-		join:   make(chan joinRequest),
-		leave:  make(chan *client),
-		stop:   make(chan closeOrder),
-		done:   make(chan struct{}),
+		id:      id,
+		kind:    kind,
+		played:  m,
+		content: m.content, // built from exodustWeb's map and prefabs (mapsource.go), or the built-in Z
+		join:    make(chan joinRequest),
+		leave:   make(chan *client),
+		stop:    make(chan closeOrder),
+		done:    make(chan struct{}),
+	}
+	inst.brains = newBrainHost(m, inst.done)
+	if inst.brains != nil {
+		go inst.brains.run() // ends when the instance does (done)
 	}
 	go inst.run()
-	inst.logf("open, up to %d players", m.maxPlayers)
+	inst.logf("open, up to %d players, %d brains", m.maxPlayers, len(m.brains))
 	return inst
 }
 
@@ -120,10 +128,12 @@ func (inst *instance) close(code websocket.StatusCode, reason string) {
 func (inst *instance) run() {
 	defer close(inst.done)
 
-	state := sim.State{}
+	state := sim.NewState(inst.content) // only this goroutine touches it: Tick changes it in place
 	clients := map[*client]bool{}
-	held := map[sim.PlayerID]sim.Keys{} // keys each player holds, as sim was last told
-	var inputs []sim.Input              // what happened since the last tick, in order
+	sent := map[sim.PlayerID]intent{} // what each player asks for, as sim was last told
+	var inputs []sim.Input            // what happened since the last tick, in order
+	var views []sim.EntityView        // the visible entities, for the snapshots; reused every tick
+	var seen world                    // the same, as clients see them, sorted into a grid (interest.go)
 
 	ticker := time.NewTicker(time.Second / sim.TickRate)
 	defer ticker.Stop()
@@ -136,7 +146,7 @@ func (inst *instance) run() {
 				req.reply <- false
 				continue
 			}
-			// A chair per account: the first tab of an account brings it in.
+			// A Character per account: the first tab of an account brings it in.
 			if connections(clients, c.player) == 0 {
 				inputs = append(inputs, sim.Input{Kind: sim.Join, Player: c.player})
 			}
@@ -145,7 +155,7 @@ func (inst *instance) run() {
 			if msg, err := encodeWelcome(c.player, inst.played); err != nil {
 				inst.logf("welcome for player %d: %v", c.player, err)
 			} else {
-				trySend(c, msg) // queued before any snapshot, so the browser gets it first
+				trySend(c, outbound{data: msg}) // queued before any snapshot, so the browser gets it first
 			}
 			inst.logf("account %s entered as player %d (%d connections)", c.userID, c.player, len(clients))
 
@@ -155,12 +165,12 @@ func (inst *instance) run() {
 			}
 			delete(clients, c)
 			close(c.send) // only the sender closes a channel
-			// When the account's last tab closes, sim keeps the chair still in
-			// the world for sim.ReconnectTicks (60 s): a player whose internet
+			// When the account's last tab closes, sim keeps the Character still
+			// in the world for sim.ReconnectTicks (60 s): a player whose internet
 			// drops for a moment comes back right where they were.
 			if connections(clients, c.player) == 0 {
 				inputs = append(inputs, sim.Input{Kind: sim.Leave, Player: c.player})
-				delete(held, c.player)
+				delete(sent, c.player)
 			}
 			inst.logf("account %s left (%d connections)", c.userID, len(clients))
 
@@ -175,25 +185,36 @@ func (inst *instance) run() {
 			return
 
 		case <-ticker.C:
-			// 1. Read every tab's keys; tell sim about each player whose keys changed.
-			inputs = appendHeldChanges(inputs, clients, held)
+			// 1. Read every tab's keys and yaw, and what every brain asks
+			//    for; tell sim about each one that changed.
+			inputs = appendHeldChanges(inputs, clients, sent)
+			inputs = inst.brains.appendInputs(inputs)
 
-			// 2. Advance the world exactly one tick.
-			state = sim.Tick(inst.played.level, state, inputs)
+			// 2. Advance the world exactly one tick, in place.
+			sim.Tick(inst.content, state, inputs)
 			inputs = inputs[:0]
 
-			// 3. Send the new world to every tab.
-			msg, err := encodeSnapshot(state)
-			if err != nil {
-				inst.logf("snapshot: %v", err)
-				continue
-			}
-			for c := range clients {
-				trySend(c, msg)
+			// 3. Show the brains where their entities are now, and send every
+			//    tab what changed near its Character (interest.go).
+			inst.brains.see(state)
+			if state.Counter%snapshotEvery == 0 && len(clients) > 0 {
+				views = state.AppendVisible(views[:0])
+				seen.build(views)
+				for c := range clients {
+					msg, err := c.view.next(&seen, c.player, uint32(state.Counter))
+					if err != nil {
+						inst.logf("snapshot for player %d: %v", c.player, err)
+						continue
+					}
+					if !trySend(c, outbound{data: msg, binary: true}) {
+						c.view.forget() // it missed what this one said: the next one starts over
+					}
+				}
 			}
 
 			if state.Counter%(10*sim.TickRate) == 0 { // every 10 seconds
-				inst.logf("tick %d: %d chairs, %d connections", state.Counter, len(state.Chairs), len(clients))
+				inst.logf("tick %d: %d players, %d entities, %d connections",
+					state.Counter, state.Players(), state.Entities(), len(clients))
 			}
 		}
 	}
@@ -208,49 +229,66 @@ func (inst *instance) logf(format string, args ...any) {
 // maxPlayers players, whose world is state with inputs still waiting for the
 // next tick.
 //
-// Every player with a chair takes a seat: connected, or disconnected and
-// still waiting the 60 s for its player. So a player whose chair is still
+// Every player with a Character takes a seat: connected, or disconnected and
+// still waiting the 60 s for its player. So a player whose Character is still
 // there always gets back in (the seat is theirs), and a player who just left
-// doesn't free a seat until their chair is gone.
-func hasRoom(state sim.State, pending []sim.Input, id sim.PlayerID, maxPlayers int) bool {
-	seated := map[sim.PlayerID]bool{}
-	for _, chair := range state.Chairs {
-		seated[chair.Player] = true
+// doesn't free a seat until their Character is gone.
+func hasRoom(state *sim.State, pending []sim.Input, id sim.PlayerID, maxPlayers int) bool {
+	if state.HasPlayer(id) {
+		return true
 	}
+	seated := state.Players()
+	waiting := map[sim.PlayerID]bool{} // joins waiting for the next tick already take a seat
 	for _, in := range pending {
-		if in.Kind == sim.Join { // a join waiting for the next tick already counts
-			seated[in.Player] = true
+		if in.Kind == sim.Join && !state.HasPlayer(in.Player) && !waiting[in.Player] {
+			waiting[in.Player] = true
+			seated++
 		}
 	}
-	return seated[id] || len(seated) < maxPlayers
+	return waiting[id] || seated < maxPlayers
 }
 
-// appendHeldChanges adds a Hold input for every player whose keys changed
-// since sim was last told, or who pressed a key since the last tick. A
-// player's keys are those of all their tabs together: a key counts if any of
-// the tabs has it (OR of the bits).
+// intent is what a player asks for: the keys held, and where they look.
+type intent struct {
+	keys sim.Keys
+	yaw  physics.Angle
+}
+
+// appendHeldChanges adds a Hold input for every player whose keys or yaw
+// changed since sim was last told (in sent), or who pressed a key since the
+// last tick. A player's keys are those of all their tabs together: a key
+// counts if any of the tabs has it (OR of the bits). Their yaw is their
+// newest tab's: with one tab per player, two only overlap while the older one
+// is closing.
 //
 // A key pressed at any moment since the last tick also counts as held for
 // this tick, even if already released (the latch, see client.pressed). Swap
 // reads the latch and empties it in one atomic step, so a press that arrives
 // right in between is never lost: it lands in this tick or in the next one.
-func appendHeldChanges(inputs []sim.Input, clients map[*client]bool, held map[sim.PlayerID]sim.Keys) []sim.Input {
-	type keys struct{ held, pressed sim.Keys }
-	now := map[sim.PlayerID]keys{}
+func appendHeldChanges(inputs []sim.Input, clients map[*client]bool, sent map[sim.PlayerID]intent) []sim.Input {
+	type now struct {
+		intent
+		pressed sim.Keys
+		tab     uint64 // the tab the yaw came from
+	}
+	players := map[sim.PlayerID]now{}
 	for c := range clients {
 		pressed := sim.Keys(c.pressed.Swap(0))
-		k := now[c.player]
-		k.pressed |= pressed
-		k.held |= pressed | sim.Keys(c.keys.Load())
-		now[c.player] = k
+		p := players[c.player]
+		p.pressed |= pressed
+		p.keys |= pressed | sim.Keys(c.keys.Load())
+		if c.tab > p.tab { // the newest tab wins, whatever order Go visits them in
+			p.tab, p.yaw = c.tab, physics.Angle(c.yaw.Load())
+		}
+		players[c.player] = p
 	}
 	// Go visits a map in random order. Sorting the players makes the inputs
 	// come out in the same order every time, so a recorded game replays exactly.
-	for _, id := range slices.Sorted(maps.Keys(now)) {
-		k := now[id]
-		if k.held != held[id] || k.pressed != 0 {
-			held[id] = k.held
-			inputs = append(inputs, sim.Input{Kind: sim.Hold, Player: id, Keys: k.held, Pressed: k.pressed})
+	for _, id := range slices.Sorted(maps.Keys(players)) {
+		p := players[id]
+		if p.intent != sent[id] || p.pressed != 0 {
+			sent[id] = p.intent
+			inputs = append(inputs, sim.Input{Kind: sim.Hold, Player: id, Keys: p.keys, Pressed: p.pressed, Yaw: p.yaw})
 		}
 	}
 	return inputs
@@ -267,12 +305,15 @@ func connections(clients map[*client]bool, id sim.PlayerID) int {
 	return n
 }
 
-// trySend queues msg for c without ever blocking the loop. If c's queue is
-// full (a slow connection), the message is dropped: the next snapshot
-// replaces it anyway, and the world never waits for one slow player.
-func trySend(c *client, msg string) {
+// trySend queues msg for c without ever blocking the loop, and reports
+// whether it did. If c's queue is full (a slow connection), the message is
+// dropped: the world never waits for one slow player. Snapshots carry only
+// changes, so after a dropped one the loop makes the tab start over.
+func trySend(c *client, msg outbound) bool {
 	select {
 	case c.send <- msg:
+		return true
 	default:
+		return false
 	}
 }

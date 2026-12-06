@@ -1,0 +1,534 @@
+# Exodust — Architecture
+
+> **Authorship**
+> - Text: Claude, 2026-12-04 (plan step 1); M0's status in sections 9 and 12 updated by Claude the
+>   same day (plan step 2), the "Today" marks of sections 2, 4, 5, 8, 9 and 11 (plan step 3), and
+>   of sections 6, 7 and 9 with two rows of the decision log (plan step 4); on 2026-12-05, the
+>   Mover and the yaw in section 4, protocol v3 in section 11 and the step 5 defaults (plan step 5);
+>   the same day, the game maker in sections 1, 2, 5 and 7 and the step 6 defaults (plan step 6),
+>   and the brains in section 10 with three rows of the decision log and the step 7 defaults (plan
+>   step 7); the step 8 defaults (plan step 8); the network at scale in sections 3, 11 and 12, four
+>   rows of the decision log and the step 9 defaults (plan step 9).
+> - Decisions: each section says who proposed what and who decided it; section 13 lists them all
+>   with dates. Since 2026-12-04 Sergio is the architect and chooses; Claude proposes options with
+>   pros, cons and a recommendation, and writes the code.
+
+How the game is put together: the programs, the words we use, how an instance runs a tick, and the
+contracts between the pieces. It describes the **target**. What exists already is marked
+**Today**; the rest names the plan step that builds it (the plan of 2026-12-04, kept in the code
+folder's `CLAUDE.md`).
+
+Each definition lives in one place: coordinates and angles in `COORDINATES.md`; physics math, costs
+and milestones in `physics/PHYSICS.md`; combat rules in `GameDesign/core-combat.md` (OneDrive).
+
+## 1. Programs
+
+| Program | Owns |
+|---|---|
+| **exodustWeb** (ASP.NET Core) | Accounts, login, the database, the game maker (the map and prefab editors), the browser game's files |
+| **exodust-server** (Go) | The live world. One process per realm; inside it, one loop per instance |
+| **The browser game** (Three.js, in exodustWeb's `wwwroot/game/`) | Nothing. It sends inputs and draws snapshots |
+
+1. The player logs in to exodustWeb and gets a short-lived signed token.
+2. The browser opens a WebSocket to the realm's game server, shows the token, then sends inputs.
+3. The game server ticks 30 times a second and sends snapshots back.
+4. The game server reads maps, with the prefabs they use, from exodustWeb's internal API with a
+   shared key, and will report results there. It never touches the database.
+
+## 2. Words
+
+Standard English game-engine words (Sergio asked for them on 2026-12-04; the choice of words is
+Claude's).
+
+| Word | Meaning |
+|---|---|
+| **Realm** | A world, WoW style. One game-server process runs one realm |
+| **Map** | A level's design document, made in exodustWeb's map editor: a grid of floor cells (the walls come from it), spawn points and placed entities (since step 6); later, wall types |
+| **Instance** | One running copy of a map, with its own loop, state and players. A realm has one open-world instance; dungeons, events and matches will be more |
+| **Prefab** | A template for entities (Unity's word; a scene in Godot): which components, their starting values, and the model the browser draws |
+| **Entity** | One thing in an instance, spawned from a prefab: an id plus its components. A map may place an entity and override some of its prefab's values |
+| **Component** | Flat data about one aspect of an entity (section 4) |
+| **System** | A function that runs every tick over the entities that have certain components |
+| **Character** | The prefab family players drive. The first one draws keshin-chibi |
+| **NPC** | An entity driven by a brain instead of a player |
+| **Prop** | A physical object nobody drives, like the garden chair |
+| **Player** | A logged-in account. It drives one Character with its inputs |
+| **Brain** | Code outside the tick that reads snapshots and sends inputs for what it drives: NPC AI, bots, an event director (section 10) |
+| **World rule** | A system inside the tick that always applies: doors, damage zones, the ghost rule, the world edge (section 10) |
+
+**Today** (step 3, 2026-12-04) every player drives a Character drawn with keshin-chibi (Sergio's
+choice of 2026-12-04), and a garden chair stands on the map as a Prop. The word "chair" no longer
+names the player's body anywhere in the code.
+
+## 3. Inside the game server
+
+```
+cmd/server  ───►  sim  ───►  physics
+network,          the game:  Isaac, the generic engine;
+instances,        entities,  knows nothing about Exodust
+brains            rules
+    │
+    ▼
+protocol  ◄───  cmd/loadbot
+the messages,   fake players,
+for every       for load tests
+client
+```
+
+- Imports flow only that way. Go refuses import cycles, so `physics` can never import `sim`;
+  `physics` imports only the standard library, and game rules reach it through hooks (section 9).
+  `protocol` imports nothing from the project either, so any client can use it.
+- `cmd/server` runs the realm: accounts, instances, WebSocket tabs, map polling and, from step 7,
+  brains. `cmd/loadbot` (step 9) connects many fake players to it and measures what they get.
+- **One owner per instance.** Its loop goroutine is the only code that reads or writes its state.
+  Tabs and brains hand it inputs; it ticks and hands snapshots out. Every send to a loop goes
+  through a `select` with the instance's `done` channel, so nothing waits forever on an instance
+  that has ended.
+
+**Today** realm, instances and accounts already work this way (`cmd/server/README.md`).
+
+## 4. Entities and components
+
+> Components and switches: proposed by Claude (2026-12-03). Switching each aspect on or off, never
+> "physics off": Sergio's idea (2026-12-04). Storage: decision B. Built in plan step 3.
+
+An entity is an id plus the components it has. Components are flat data: numbers, no pointers, no
+strings. Systems are functions over them. A new mechanic is a new component plus a new system.
+
+| Component | Holds | Switches |
+|---|---|---|
+| Transform | position x, y, z (Q48.16) and heading (`uint32`) | — |
+| Body | mode (static, kinematic or dynamic), inverse mass, velocity, gravity scale | gravity |
+| Collider | shape (capsule, box or sphere) and size; layer and mask (section 6) | active; zone (detects, does not push) |
+| Control | who drives it (a player or a brain), held keys, where its driver looks (yaw), press buffer, disconnect tick | — |
+| Life | health, team | — |
+| Visual | which model the browser draws | visible |
+| Mover | how it walks: top speed, acceleration, deceleration, air control, turn rate; whether it stood on something last tick | — |
+
+- **Switches, never "physics off".** Each aspect turns on or off by itself. A switch says "this
+  does not apply", where a 0 looks like a tuned value. A switch and a 0 cost the same, about 1 ns
+  per body; the real saving is never visiting a body at all: static and sleeping bodies are stored
+  apart (`physics/PHYSICS.md` 2.16).
+- **Storage (decision B): one array per component.** Each array holds only the entities that have
+  that component, packed, with an index from entity to row. A system walks only the arrays it
+  needs: the physics reads bodies without pulling health and keys through the cache, and a new
+  component type does not make every entity bigger. The price is more code: indexes to keep, and a
+  system that needs two components crosses two arrays.
+- **Ids:** a slot plus a generation counter, so a stale id never reaches the next entity that
+  reuses its slot (Claude's default, step 3).
+- The ghost rule's relations are not a component: they are pairs of players, kept by the rule
+  itself (section 12).
+
+**Today** (step 3) the arrays exist for Transform, Body, Collider, Control and Visual
+(`sim/entity.go`, `sim/components.go`). Life comes with damage.
+
+## 5. Prefabs and the game maker
+
+> Sergio, 2026-12-04: prefabs live in exodustWeb's database, "turning exodustWeb into a game
+> maker". Claude had recommended starting with prefabs in Go code. Built in plan steps 3 and 6.
+
+- A prefab is a versioned JSON document in exodustWeb's database, edited by SuperAdmins like the
+  maps: a name, its components with their starting values, and its model (step 6).
+- Until then, the first prefabs are written in Go (`sim/prefab.go`, **today**): a Character that
+  draws keshin-chibi, and the garden chair as a Prop, placed in the middle of the map's last floor
+  cell.
+- Map documents version 2 (step 6) place entities (prefab, position, heading, the values they
+  override), add spawn points and wall types, and drop today's per-map collisions switch, which
+  breaks the rule that solid walls always block.
+- The game server fetches prefabs the way it fetches maps (internal API, shared key, ETag) and
+  checks them against its own limits: it never trusts what it receives.
+- The browser learns the prefabs it needs in the welcome message and draws each entity with its
+  prefab's model (**today**: `wwwroot/game/assets/<model>.glb`).
+- Later: uploading models from the editor.
+
+**Today** (step 6, 2026-12-05; written, not run yet) all of the above but the wall types:
+- exodustWeb has a `Prefabs` table and an editor (`/Prefabs`): one fieldset per component (body,
+  collider, control, visual, mover), in metres, kilograms, seconds and degrees with at most three
+  decimals. A prefab's name never changes, since maps name it; players spawn as `character`.
+- Map documents version 2 have spawn points and entities (prefab, x, y, z, heading, and overrides
+  of the switches visible, active and gravity); the map editor places, chooses, moves and removes
+  them, drawing each entity as the space its collider fills. Version 1 maps are upgraded when read.
+- The game server gets the map and the prefabs it uses in one answer (`cmd/server/mapsource.go`,
+  `content.go`), reads every number exactly as whole thousandths, and `sim.NewContent`
+  (`sim/spec.go`) checks it all against its own limits before playing it. Without exodustWeb it
+  plays the built-in Z, with the same two prefabs exodustWeb seeds.
+
+## 6. Collisions: layers, masks and the pair filter
+
+> Layers and masks: proposed by Claude (2026-12-03), accepted by Sergio (2026-12-04). Built in plan
+> step 4 (physics M5).
+
+- Each collider is on one layer and has a mask of the layers it collides with. A pair collides
+  only if each one's layer is in the other's mask:
+  `a.Layer&b.Mask != 0 && b.Layer&a.Mask != 0`. Symmetric by construction, as rule 7 of
+  `CLAUDE.md` demands.
+- First layers: World, Character, NPC, Prop, Projectile, Zone. A `uint32` leaves room for 32.
+- **World is in every mask, and nothing can take it out.** The loader adds it whatever the data
+  says, so solid walls always block.
+- After the layers, `sim` can still refuse a pair through the pair filter: the ghost rule and
+  immunity. A refused pair passes through each other, both ways.
+- The default masks for each kind of entity: the matrix in `physics/PHYSICS.md` 2.8.
+- **Today** (step 4): physics checks layers and masks for every pair (`physics/broad.go`), `sim`
+  adds World to every mask when it spawns an entity, and the pair filter is a hook that `sim`
+  leaves empty until the ghost rule.
+
+## 7. Walls and the world edge
+
+> Decision A, hybrid: Claude's recommendation, chosen by Sergio (2026-12-04). Sergio's input: for
+> now walls only collide; later some should let things through; the map's border should be safer
+> than a plain wall.
+
+Three pieces, as engines do it (Unity's tilemap colliders, Unreal's kill Z):
+
+1. **Grid walls.** Walls keep coming from the map's floor grid: each edge between floor and empty
+   is a wall, kept per cell so a lookup only reads the cells around a body. Cheap, which matters:
+   a 1 km map can have 80 000 of them. Each wall will have a **wall type**, painted in the
+   editor. The only type is "solid"; later ones may add a material or damage, or let things
+   through. **Today** grid walls exist (`sim/world.go`), and always block; wall types don't: step 6
+   left them out while "solid" is the only one, because a choice with one option changes nothing
+   (Claude's default). They come with the second type.
+2. **Special walls are entities**: doors, destructible walls, one-way walls. They are few, so they
+   can afford components.
+3. **The world edge is a rule of the instance**, neither a wall nor an entity, and nothing can
+   switch it off. Whatever ends a tick outside the map's box (plus a margin) is dealt with: a
+   Character goes back to a spawn point, anything else is removed (Claude's default). **Today**
+   (step 4): `sim/rules.go`, with the map's box grown by 1 m on every side, 10 m below the floor
+   and 1 km above it.
+
+The floor under the cells (step 4) is part of the static world too: a flat plane at z = 0 under
+every floor cell, none under the empty ones, so whatever falls into one meets the world edge.
+
+## 8. The tick
+
+> Phases: proposed by Claude (2026-12-03), changed the same day when brains moved out of the tick
+> (Sergio's idea). Updating in place: decision C. Built in plan step 3.
+
+Thirty times a second, the same phases in the same order:
+
+1. **Inputs → Control**: joins, leaves, held keys, presses. Players' and brains' inputs alike.
+2. **Intent → target velocity**: the character controller (physics M4, step 5).
+3. **`physics.Step`**: integrate, broadphase, layers and pair filter, narrowphase, solve. It gives
+   back the contacts.
+4. **Contacts → game rules**: damage, zones, wall effects, ghost relations.
+5. **World rules**: the world edge, doors, timers.
+6. **Life cycle**: spawn, despawn, reconnect windows.
+
+Then the loop builds the snapshot from the state. Brains are not a phase: they run outside the
+tick, and their inputs arrive in phase 1 like anyone's.
+
+- **In place (decision C).** The tick changes the state where it lives instead of copying it: with
+  some 20 000 entities, a copy per tick would move megabytes 30 times a second, per instance.
+  Nothing races, because only the instance's loop touches the state. `Clone()` exists, on purpose,
+  for tests and replays.
+- **Still deterministic.** The same state and the same inputs give the same next state: no
+  randomness without a seed kept in the state, no clock, no unsorted map iteration. Inputs are
+  recorded, so replaying them replays the game.
+
+**Today** (step 3) `sim.Tick` runs these phases in place; phases 4 and 5 are still empty.
+
+## 9. The contract between `sim` and `physics`
+
+> Proposed by Claude (2026-12-03). Since 2026-12-04 Claude writes both sides. The names get fixed
+> in plan steps 2 to 4.
+
+`physics` is a world that advances one whole step at a time, like Box2D's `world.Step` or Unity's
+physics step. With collisions, one body cannot be moved alone: where A ends depends on B, and B on
+A.
+
+What `sim` hands over every tick:
+- **The bodies**, one flat array: position, velocity, inverse mass, gravity switch and scale,
+  shape, layer, mask. A body's index in the array is how both sides name it.
+- **The static world**, through an interface that `sim`'s `Level` implements: "which solid walls
+  are near this box?". It reuses today's per-cell wall lookup.
+- **The pair filter**, `func(a, b int) bool`, which must be symmetric. `sim` plugs in the ghost
+  rule and immunity.
+
+What `physics` gives back:
+- The bodies, moved.
+- **The contacts** of the step: which two bodies, or which body and which wall; the normal; the
+  impulse. `sim` turns them into damage, zone effects and ghost relations.
+
+Outside the step, queries: a ray ("what does this beam hit first?", physics M6) and an area ("what
+is in this zone?").
+
+The math library (physics M0, step 2) serves both packages: Q48.16 numbers, Q30 unit directions,
+`uint32` angles, vectors, an interpolated sin/cos table and an exact integer square root.
+**Today** it is written (2026-12-04, tests not run yet) and has replaced `sim/fixed.go`.
+
+**Today** (step 4, physics M1, M3 and M5, written 2026-12-04, not run yet) the contract is
+`physics/body.go`, and `sim/move.go` uses it every tick:
+
+```go
+type Body struct {
+	Kind                  BodyKind // Static, Kinematic or Dynamic
+	Pos, Vel              Vec3     // Q48.16: metres, metres per tick
+	Shape                 Shape    // a standing capsule or a box
+	InvMass, GravityScale Fixed    // 1/kg; One = full gravity, 0 = none (the game's switch)
+	Friction, Restitution Fixed
+	Layer, Mask           uint32
+	Solid, Zone           bool // collides; only detects
+}
+
+type StaticWorld interface {
+	SolidsNear(area Box, into []Box) []Box // the walls that could touch area
+	GroundAt(x, y Fixed) (Fixed, bool)     // the floor's height under a point, if any
+}
+
+type Contact struct {
+	A, B    int   // body indices; B = NoBody when A hit the static world
+	Normal  Dir3  // Q30 unit vector, from B towards A
+	Depth   Fixed // overlap; negative: the gap left
+	Impulse Fixed // the push, kg·m per tick
+}
+
+func (sp *Space) Step(bodies []Body, world StaticWorld, cfg Config, filter PairFilter) []Contact
+```
+
+`Space` is the engine's work space, kept between steps so that stepping allocates nothing; `sim`
+keeps one per instance, outside the world's state. Two choices inside it are Sergio's, on Claude's
+options of 2026-12-04 (option A both times): walls stop bodies by an exact sweep of their square
+footprint, so no speed tunnels through one and nothing catches at the joints between wall pieces;
+and the floor is a flat plane under the floor cells, with no seams (`physics/PHYSICS.md` 2.13).
+Between bodies, capsules are round, and the solver pushes by mass: players block each other. `sim`
+passes no pair filter yet, and drops the contacts until damage needs them (M7).
+
+## 10. Brains and world rules
+
+> Brains outside the tick: Sergio's idea (2026-12-03). World rules inside the tick, and brains in
+> Go: Claude (2026-12-03), accepted with the plan (2026-12-04). Built in plan step 7.
+
+Engines call two different things "scripts". On an authoritative server they go to different
+places.
+
+**Brains decide: outside the tick.** NPC AI ("chase the nearest", "patrol"), bots, an event
+director.
+- A brain reads a copy of the state (the latest snapshot) and sends **inputs**: the same inputs a
+  player sends, by the same path. `sim` cannot tell a person from a brain.
+- So `sim` stays small. A brain may be slow (decide every 5 ticks, search a path) or crash without
+  taking the world down. Its inputs are recorded like a player's, so replays stay exact. An NPC
+  cannot cheat: it obeys the same rules as a player.
+- The cost: a brain reacts one tick late (33 ms), like a player. Fine for game AI.
+- Brains run next to their instance in `cmd/server` (a package of their own once there are
+  several) and are written in Go. An embedded language (Lua, Starlark) pays off only when people
+  who don't write Go write behaviours; since brains live outside the tick, that change would not
+  touch it.
+
+**World rules happen no matter what: inside the tick.** A plate that opens a door, a zone that
+hurts while you stand in it, a respawn timer, the ghost rule, the world edge.
+- They are laws, not decisions: same tick, same order, every time. As inputs, a slow brain could
+  skip or delay them.
+- They are systems in `sim`, configured from data by name ("plate opens door X").
+
+The border between the two: anything that must react within the same tick (a parry) is a rule, not
+a brain.
+
+**Today** (step 7, 2026-12-05; written, not run yet), with Sergio's three choices of that day, on
+Claude's options:
+- **Addressed by entity.** A brain's Hold input names the entity it drives (`sim.Input.Entity`),
+  where a player's names the player; it does the same either way. sim accepts it only for an
+  entity with a Control that no player drives, so a brain can never take a player's Character,
+  not even while its player is away. NPCs take no player seats.
+- **One brain host per instance**, a goroutine next to the loop (`cmd/server/brains.go`). After
+  every tick the loop hands it a frame (where each brain's entity stands, from `sim.State.View`);
+  a frame it hasn't taken yet is replaced. Each brain leaves what it asks for (keys and yaw) in an
+  atomic value, as a tab does, and the loop turns changes into inputs at the next tick. A brain
+  that panics is switched off and its NPC stops.
+- **Configured on the placed entity**, in the map: `"brain": {"kind": "wander", "radius": 5,
+  "wait": 2}` or `{"kind": "patrol", "route": [...], "loop": true, "wait": 1}`. The map editor
+  draws the circle or the route and edits them. A brain on an entity that can't walk (no Body,
+  Control or Mover) is left alone, so saving a prefab never breaks a map.
+- The two first brains walk straight at their target (yaw towards it, W held): a wanderer to
+  random points within its radius of home, over the floor; a patrol along its route, round in a
+  circle or back and forth, standing still for its wait at each point.
+
+## 11. Network
+
+> Protocol version and input sequence numbers: asked for by the OneDrive `Shared/protocol` notes
+> (Claude's proposal of 2026-10-08, accepted by Sergio). Protocol v2: plan step 3. Interest
+> management, deltas and binary: decision F, step 9,
+> with Sergio's four choices of 2026-12-05 (on Claude's options; section 13).
+
+- Every message carries the protocol version.
+- Inputs carry a sequence number, so the server can acknowledge them and the browser can later
+  predict its own movement.
+- Snapshots carry entities (id, prefab, position, heading), not chairs.
+- Until step 9 (protocol v3): JSON snapshots with every visible entity, to every player, 30 times
+  a second. Fine for a few players, hopeless for 1024 (section 12).
+- **Today** (protocol v4, step 9, 2026-12-05; written, not run yet). The messages are defined once,
+  in the package `protocol`, which the server, the browser (`wwwroot/game/snapshot.js`) and the
+  load bot follow:
+  - The token, the welcome and the inputs stay JSON text: few, and small. The welcome now says
+    how many snapshots come per second.
+  - **Interest management:** a tab hears only about the entities within 100 m of its Character
+    (the camera draws up to 100 m); one it already sees leaves its view beyond 110 m, so nothing
+    flickers at the border. The server sorts the visible entities into a grid of 110 m cells once
+    per snapshot, and each tab looks at the 3 x 3 cells around it (`cmd/server/interest.go`).
+  - **Deltas** against the last snapshot sent to that tab (TCP neither loses nor reorders): what
+    came into view (24 bytes each), what moved or turned (13 to 19 bytes), what left (4). When
+    the server must drop a snapshot for a connection too slow to keep up, the next one is a
+    keyframe with everything in view.
+  - **Binary**, a format of our own (`protocol/snapshot.go`): little-endian, positions in whole
+    millimetres, headings in 65 536ths of a turn. 30 snapshots a second, one per tick, in a
+    constant that the load bot's numbers can change later.
+  - **The load bot** (`cmd/loadbot`) connects N fake players, makes them wander, checks that every
+    delta adds up, and prints what they receive every second.
+- Later, if the bot says so: fewer snapshots for far entities, a cap per snapshot for crowds,
+  confirmed deltas if the game moves to UDP.
+
+## 12. Scale: what 1024 players mean
+
+> Cap: Sergio, 2026-12-04. Ambition: "as if we were the future GTA 6 Online killer" (Sergio,
+> 2026-12-04). The numbers are Claude's; **est.** means estimated.
+
+- **Cap.** Each map says how many players one instance of it holds: 1 to 1024, 100 by default.
+  exodustWeb checks it (`MapRules.MaxPlayersLimit`), and so does the game server
+  (`sim.MaxPlayersPerInstance`). More players than that means more instances, not a bigger one.
+- **Ghost rule.** One bit per other player: a 1024-bit set per player (16 `uint64`, 128 bytes),
+  128 KB for a full instance; checking a pair reads one word and one bit. Expiry times live in a
+  short list sorted by tick, because relations are few (Claude's default).
+- **Physics.** About 1 200 characters (1024 players plus NPCs) is 4 to 5 times the scenario
+  measured in `physics/PHYSICS.md` section 4. The grid keeps the cost about linear: est. 0.7 ms
+  per tick when spread out, about 7 ms with four big brawls at once, against a 33 ms budget.
+  Measured for real in physics M10.
+- **Bandwidth is the real limit.** Even with interest management, binary and 20 snapshots a
+  second, a full 1024 instance sends est. 20 MB/s (~160 Mbit/s). Hence decision F: step 9 comes
+  before any test with many players. With step 9's format (section 11): a tab that sees 50
+  entities, 30 of them walking, gets about 400 bytes per snapshot, est. 12 KB/s at 30 a second,
+  about 12 MB/s for 1024 such tabs. A crowd where everyone sees everyone is the worst case (est.
+  15 KB per snapshot each): the load bot will tell when the measures listed in section 11 are
+  needed.
+- **Precision.** Positions are Q48.16 (0.015 mm) and multiply through 128 bits, so a product only
+  overflows past ~1.4 × 10¹⁴, and lengths are exact up to 32 km per axis (physics M0). The math
+  still multiplies relative vectors, to keep numbers small. Maps are at most 1 km per side today. A
+  GTA-sized world (10 km and more) will need zones with their own local origin, for streaming and
+  interest management more than for the math: later, and it is the MMO path. Aiming: `uint32`
+  angles and Q30 directions keep a 500 m shot within ~0.03 mm, where a head is ~200 mm.
+- **Processes.** One process per realm, one goroutine per instance, everything in memory (rule 8
+  of `CLAUDE.md`). Instances share nothing, so they can later spread over processes or machines
+  without touching `sim`, once a real problem asks for it.
+
+## 13. Decision log
+
+| Date | Decision | Proposed by | Decided by |
+|---|---|---|---|
+| 2026-11-06 | The browser game lives only in exodustWeb; `Clients/` waits for a possible Godot game 2 | — | Sergio |
+| 2026-12-02 and 03 | Maps as versioned JSON documents in exodustWeb's database, edited by SuperAdmins; one map per realm, changed live | Claude (options) | Sergio |
+| 2026-12-03 | Axes: X east, Y north, Z up; headings like a compass | Claude (options) | Sergio |
+| 2026-12-03 | Brains outside the tick, sending inputs; world rules inside it, as systems | Sergio (brains), Claude (rules) | Sergio, 2026-12-04 |
+| 2026-12-04 | Roles: Sergio is the architect, Claude programs everything, physics included | Sergio | Sergio |
+| 2026-12-04 | Standard English words: prefab, entity, component, system, instance | Sergio (standard words), Claude (which ones) | Sergio |
+| 2026-12-04 | Prefabs in exodustWeb's database: a game maker | Claude (options; recommended Go code first) | Sergio |
+| 2026-12-04 | Each aspect switches on or off; there is no "physics off" | Sergio | Sergio |
+| 2026-12-04 | Collision layers and masks, World in every mask | Claude | Sergio |
+| 2026-12-04 | Players are keshin-chibi Characters; "chair" leaves the code | Claude (options) | Sergio |
+| 2026-12-04 | Up to 1024 players per instance | Sergio | Sergio |
+| 2026-12-04 | Precision for a 500 m sniper: `uint32` angles, Q30 directions, interpolated sin/cos table | Sergio (the goal), Claude (the formats) | Sergio |
+| 2026-12-04 | A. Walls: hybrid (grid walls with types, special walls as entities, a world-edge rule) | Claude | Sergio |
+| 2026-12-04 | B. One array per component | Claude | Sergio |
+| 2026-12-04 | C. The tick updates the state in place, in phases | Claude | Sergio |
+| 2026-12-04 | D. Folder and package `physics`; "Isaac" is the engine's name | Claude | Sergio |
+| 2026-12-04 | E. Physics order: M0 → M1 → M3 + M5 → M4 → M6; M2 and M7 later | Claude | Sergio |
+| 2026-12-04 | F. Network at scale after the physics, before any test with many players | Claude | Sergio |
+| 2026-12-04 | The 9-step plan | Claude | Sergio |
+| 2026-12-04 | Walls stop bodies by an exact sweep of their square footprint; between bodies, round capsules and a solver | Claude (options A and B; recommended A) | Sergio: A |
+| 2026-12-04 | The floor is a flat plane under the floor cells until physics M2 | Claude (options A and B; recommended A) | Sergio: A |
+| 2026-12-05 | Step 6 built as planned (prefabs and maps v2 in exodustWeb, read by the game server), with the defaults below; wall types postponed | Claude | Sergio accepted the plan; the defaults are to confirm |
+| 2026-12-05 | A brain's inputs name the entity it drives; sim refuses them for anything a player drives | Claude (options: by entity, or by driver numbers like players'; recommended by entity) | Sergio: by entity |
+| 2026-12-05 | One goroutine per instance runs its brains, beside the loop; their wishes go through atomic values | Claude (options: one per instance, inside the loop, one per brain; recommended one per instance) | Sergio: one per instance |
+| 2026-12-05 | What a brain does is configured on the placed entity, in the map | Claude (options: on the placed entity, or on the prefab with the route in the map; recommended the entity) | Sergio: on the entity |
+| 2026-12-05 | Snapshot deltas are taken against the last snapshot sent to the tab; a dropped one makes the next a keyframe | Claude (options: last sent, or last confirmed by the client; recommended last sent) | Sergio: last sent |
+| 2026-12-05 | Snapshots in a binary format of our own; the rest stays JSON | Claude (options: our own, Protocol Buffers, MessagePack; recommended our own) | Sergio: our own |
+| 2026-12-05 | 30 snapshots a second, one per tick, in a constant to change after measuring | Claude (options: 30 or 15; recommended 30) | Sergio: 30 |
+| 2026-12-05 | The load bot lives in `exodust-server/cmd/loadbot` and shares the package `protocol` with the server | Claude (options: there, or `Tools/loadbot` as its own module; recommended the server's module) | Sergio: `cmd/loadbot` |
+
+Defaults Claude chose while writing this, for Sergio to confirm or change:
+- Entity ids carry a generation counter (section 4).
+- At the world edge a Character goes back to a spawn point, and anything else is removed
+  (section 7).
+- Ghost-relation expiry times are kept in a sorted list (section 12).
+- Angles travel as `uint32` in messages and are written in degrees in design data
+  (`COORDINATES.md`).
+- The game server checks the 1024 cap again, as `sim.MaxPlayersPerInstance`.
+- This file lives in `exodust-server/`, next to `COORDINATES.md`.
+- Step 3: the Character's box is a 0.50 m square around keshin-chibi, 0.52 m high; Characters
+  spawn facing south, towards the camera, until they face where they walk (step 5); walls are
+  0.5 m high on the server, as the browser draws them; the garden chair stands in the middle of
+  the map's last floor cell; an input with "seq" 0 counts as not numbered (typed by hand); a page
+  that speaks another protocol version is closed with 4003 and asked to reload.
+- Step 4: Characters are 60 kg dynamic capsules with no friction (walking is the controller's
+  job); the arrows keep setting their speed across the floor every tick until the controller
+  (step 5), so a push from someone else lasts one tick; the garden chair is a static body (wood,
+  friction 0.5) that blocks Characters; the world edge's margins (1 m out, 10 m down, 1 km up)
+  and the spawn a Character returns to (picked by its slot); the physics settings in
+  `sim/move.go` (`physicsConfig`).
+- Step 5: Characters walk at 2 m/s, reach it in 4 ticks, stop in 3, keep 30 % control in the
+  air and turn 720° per second; ground is a contact at least 45° steep; the arrow keys work like
+  W A S D; the camera tilts between 15° and 75° (45° to start, and always on a phone), 0.0025
+  radians per pixel of mouse; a player's yaw comes from their newest tab; the browser sends the
+  yaw at most once per tick.
+- Step 6 (2026-12-05):
+  - Players spawn as the prefab named `character`, which can't be deleted and must keep a Control.
+    Choosing it per map (as Unreal's game modes choose a default pawn) can come later as an
+    optional field.
+  - A prefab's name never changes once created, since maps place entities by it; a prefab some
+    map places can't be deleted.
+  - Design numbers are metres, kilograms, seconds and degrees with at most three decimals; the
+    game server reads them as exact whole thousandths (mm, g, thousandths of a degree), never
+    through a float. Acceleration and deceleration are given in m/s², the turn rate in °/s.
+  - Limits: 1024 spawn points and 10 000 entities per map, placed 0 to 1 km above the floor; mass
+    0.1 kg to 1 t; capsule radius 1 cm to 10 m and height up to 100 m; boxes reaching up to
+    100 m; friction 0 to 2; speed up to 40 m/s; acceleration 0.1 to 1000 m/s²; turn rate up to
+    3600° per second.
+  - A placed entity may switch its prefab's visible, active and gravity; switching a component
+    its prefab doesn't have changes nothing (so saving a prefab can never break a map).
+  - Spawn points must be over the floor. A map without any makes players appear in the middle of
+    the floor cells, facing south, as before.
+  - Box colliders turn with their entity by the nearest quarter turn, exactly: physics boxes never
+    turn. Prefabs are measured facing south, like the models.
+  - One answer carries the map and the prefabs it uses. Its label (ETag) covers every prefab, so
+    exodustWeb never reads the map to answer 304; the game server reloads only when the map or
+    one of its prefabs has a new revision.
+  - Wall types wait for a second type (section 7).
+  - Maps from the database no longer get a garden chair by themselves: the editor places
+    entities. The built-in Z keeps its chair. Version 1 maps are upgraded when read: no spawn
+    points, no entities, and their collisions switch is gone (walls on).
+  - exodustWeb seeds `character` whenever it is missing, and `garden-chair` only into an empty
+    table. The models offered are the `.glb` files in `wwwroot/game/assets`.
+- Step 7 (2026-12-05):
+  - Brains: a wanderer's radius 0.5 to 100 m, a wait of 0 to 60 s, a route of 2 to 64 points,
+    each over the floor; a patrol loops unless told not to.
+  - A brain is there within 0.4 m of its point; one that gets no 10 cm closer in 2 s gives the
+    point up, as if it had arrived. A wanderer tries 8 random points over the floor, then stands
+    at home.
+  - Brains think on every frame the loop hands over (about once per tick). Their randomness is
+    seeded from the map's id and revision and the entity's place in it.
+  - An NPC that leaves the map is a driven entity: the world edge brings it to a players' spawn
+    point (section 7), not to its home.
+  - The map editor starts a patrol's route at the entity's own position, and opens it for drawing.
+  - The prefab editor can create a prefab as a copy of another; exodustWeb seeds a `guard` (the
+    character on the "npc" layer, walking at 1.5 m/s and turning 360° per second) into an empty
+    table.
+- Step 8 (2026-12-05), Sergio's requests of 2026-12-02 built in the browser, with no change to
+  the server or the messages:
+  - A phone or tablet is a browser that can't take the mouse (`look.canLock` false). There the
+    stick replaces the pad, at the bottom left; the camera keeps looking north at 45°, and a page
+    held upright gets a 3:4 game area instead of 16:9.
+  - The stick turns where it points into one of 8 directions, the same keys W A S D would hold
+    relative to north. Its middle 30 % asks for nothing; to change direction it must point 6° past
+    the border, so the keys don't flicker. One thumb at a time; the knob follows it, and the
+    notch of the direction held lights up.
+  - The compass is a strip at the top of the scene, as many 3D games have, rather than a round
+    one: it shows 150° at a time, the points in Spanish (N, NE, E, SE, S, SO, O, NO), a tick every
+    15°, and the heading in degrees under the needle. It shows where the camera looks, which is
+    where W walks. Only on computers: on a phone up is always north.
+- Step 9 (2026-12-05):
+  - A tab's view: 100 m to come in, 110 m to leave, centred on its Character, or where it was
+    last seen while it isn't; your own Character is always in it. Grid cells of 110 m.
+  - Snapshot positions in whole millimetres (rounded toward zero) and headings in 65 536ths of a
+    turn; an entity whose millimetres and heading didn't change is left out. A snapshot is sent
+    even when nothing changed (13 bytes): it keeps the browser's timing.
+  - The package that holds the messages is called `protocol`, at `exodust-server/protocol`, and
+    the token's issuer and audience moved there too.
+  - The load bot signs its own tokens with `GAME_TOKEN_SECRET` as accounts `loadbot-N`, joins at
+    50 bots a second, changes direction every 1 to 3 s (with `-walk 2s`), and counts a run as
+    broken at the first snapshot that doesn't add up.

@@ -1,0 +1,169 @@
+package sim
+
+import "exodust/server/physics"
+
+// Prefabs: templates for entities (../ARCHITECTURE.md, section 5).
+//
+// Since plan step 6 (2026-12-05) prefabs are made in exodustWeb's prefab
+// editor, and maps place entities made from them; spec.go checks that design
+// data and turns it into the types below. The first two prefabs stay here,
+// built in, for when the server plays without exodustWeb (DefaultContent).
+// exodustWeb seeds the same two (Data/DbInitializer.cs; keep them alike), and
+// a guard for brains to drive (plan step 7).
+
+// PrefabID names a prefab: its place in Content.Prefabs, counting from 1.
+// 0 is no prefab.
+type PrefabID uint16
+
+// Prefab is a template: the components its entities start with, and their
+// starting values. Prefabs are data that never change while an instance
+// runs, so unlike components they may hold strings and pointers.
+type Prefab struct {
+	Name  string // what designers and maps call it, e.g. "character"
+	Model string // what the browsers draw: wwwroot/game/assets/<Model>.glb in exodustWeb; "" without a Visual
+
+	// The components its entities get, with their starting values; nil: they
+	// don't get that component. Every entity also gets a Transform, set where
+	// it spawns.
+	Body     *Body
+	Collider *Collider
+	Control  *Control // a player or a brain drives it
+	Visual   *Visual
+	Mover    *Mover // it walks under its own power
+}
+
+// Content is what an instance plays: the map and the prefabs its entities are
+// made from. It never changes while the instance runs, so it lives outside
+// State and every tick only reads it. NewContent (spec.go) builds it from
+// design data, checked.
+type Content struct {
+	Level   *Level
+	Prefabs []Prefab // PrefabID 1 is Prefabs[0]; in the order of their names
+
+	Character PrefabID    // the prefab players spawn as (PlayerPrefab)
+	Spawns    []Spawn     // where players appear, taking turns; never empty
+	Placed    []Placement // the entities the world starts with
+}
+
+// Spawn is a point where players appear, and the way they face there.
+type Spawn struct {
+	Pos     physics.Vec3
+	Heading physics.Angle
+}
+
+// Placement is an entity a map puts in the world when it starts, and the
+// switches it changes of its prefab.
+type Placement struct {
+	Prefab  PrefabID
+	Pos     physics.Vec3
+	Heading physics.Angle
+
+	Visible Override // Visual.Visible
+	Active  Override // Collider.Active
+	Gravity Override // Body.Gravity
+}
+
+// Override is what a placed entity says about one of its prefab's switches.
+type Override uint8
+
+const (
+	AsPrefab Override = iota // the prefab's value
+	On
+	Off
+)
+
+// apply sets the switch at v as o says.
+func (o Override) apply(v *bool) {
+	switch o {
+	case On:
+		*v = true
+	case Off:
+		*v = false
+	}
+}
+
+// Prefab returns prefab id, which must be one of c's: from 1 to len(c.Prefabs).
+func (c *Content) Prefab(id PrefabID) *Prefab { return &c.Prefabs[id-1] }
+
+// The built-in prefabs' ids in builtinContent: sorted by name, "character"
+// comes first.
+const (
+	characterPrefab   PrefabID = 1
+	gardenChairPrefab PrefabID = 2
+)
+
+// DefaultContent is what the server plays when exodustWeb has no map for it
+// or can't be reached: the built-in Z, players as keshin-chibi Characters,
+// and a garden chair in the middle of the Z's south-east cell.
+func DefaultContent() *Content { return builtinContent(DefaultLevel()) }
+
+// builtinContent plays level lv with the built-in prefabs, players appearing
+// in the middle of its floor cells, and one garden chair in the middle of its
+// last floor cell, facing south. The data is this file's own, so an error is
+// a bug here, not bad input: it panics.
+func builtinContent(lv *Level) *Content {
+	c, err := NewContent(ContentSpec{Level: lv, Prefabs: builtinPrefabs()})
+	if err != nil {
+		panic(err)
+	}
+	c.Placed = append(c.Placed, Placement{Prefab: gardenChairPrefab, Pos: lv.centres[len(lv.centres)-1], Heading: southFacing})
+	return c
+}
+
+// builtinPrefabs returns the built-in prefabs, as designed. Their shapes come
+// from the models' sizes (measured from the .glb files on 2026-12-04), facing
+// south as the models do.
+func builtinPrefabs() []PrefabSpec {
+	return []PrefabSpec{
+		// What players drive. A 60 kg dynamic body: it falls, stands on the
+		// ground, and pushes and gets pushed by mass.
+		{
+			Name: PlayerPrefab,
+			Body: &BodySpec{Mode: "dynamic", MassG: 60_000, Gravity: true},
+			Collider: &ColliderSpec{
+				// keshin-chibi.glb is 0.50 x 0.41 x 0.52 m: a capsule around it,
+				// round, so it slides off other Characters. Against walls it
+				// collides as its square footprint (physics.Space.Step).
+				Shape:        "capsule",
+				RadiusMM:     251,
+				HeightMM:     522,
+				Layer:        "character",
+				CollidesWith: []string{"character", "npc", "prop", "projectile", "zone"},
+				// No friction: walking is the controller's job (physics M4),
+				// not the floor's (PHYSICS.md 2.6).
+				Active: true,
+			},
+			Control: true,
+			Visual:  &VisualSpec{Model: "keshin-chibi", Visible: true},
+			Mover: &MoverSpec{
+				SpeedMM:         2_000,   // 2 m/s
+				AccelMM:         15_000,  // full speed in 4 ticks (0.13 s)
+				DecelMM:         20_000,  // stopped in 3 ticks (0.1 s); a knockback lasts longer
+				AirControlMilli: 300,     // 30 % of that push in the air
+				TurnMilliDeg:    720_000, // 720° per second: a half turn in 0.25 s
+			},
+		},
+		// A prop: the garden chair, what the game drew for players until 2026-12-04.
+		{
+			Name: "garden-chair",
+			Body: &BodySpec{Mode: "static"},
+			Collider: &ColliderSpec{
+				// garden-chair.glb, facing south: 0.58 x 0.60 x 0.99 m. Its
+				// backrest leans back, so it reaches further north (363 mm)
+				// than south (240 mm).
+				Shape:         "box",
+				WestMM:        -288,
+				EastMM:        288,
+				SouthMM:       -240,
+				NorthMM:       363,
+				BottomMM:      0,
+				TopMM:         992,
+				Layer:         "prop",
+				CollidesWith:  []string{"character", "npc", "prop", "projectile"},
+				FrictionMilli: 500, // wood: 0.5
+				Active:        true,
+			},
+			Visual: &VisualSpec{Model: "garden-chair", Visible: true},
+		},
+	}
+}

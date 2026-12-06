@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"exodust/server/protocol"
 )
 
 // loadSecret reads the key shared with exodustWeb (Base64 in GAME_TOKEN_SECRET).
@@ -23,8 +25,8 @@ func verifyToken(tokenString string, secret []byte) (string, error) {
 	token, err := jwt.Parse(tokenString,
 		func(t *jwt.Token) (any, error) { return secret, nil },
 		jwt.WithValidMethods([]string{"HS256"}),
-		jwt.WithIssuer("exodust-web"),
-		jwt.WithAudience("exodust-game"),
+		jwt.WithIssuer(protocol.TokenIssuer),
+		jwt.WithAudience(protocol.TokenAudience),
 		jwt.WithExpirationRequired(),
 		jwt.WithLeeway(30*time.Second),
 	)

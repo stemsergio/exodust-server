@@ -1,0 +1,460 @@
+package sim
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"exodust/server/physics"
+)
+
+// Design data: prefabs and maps as exodustWeb's game maker makes them, and
+// how NewContent checks them and turns them into the Content an instance
+// plays (../ARCHITECTURE.md, section 5; plan step 6, 2026-12-05).
+//
+// The units are the designers' (metres, kilograms, seconds, degrees), kept as
+// whole thousandths so that nothing here is ever a float: millimetres, grams,
+// millimetres per second, thousandths of a degree. exodustWeb writes numbers
+// with at most three decimals; cmd/server reads them into these integers
+// exactly (content.go). Turning them into per-tick fixed-point values happens
+// here, once, because only sim knows the tick rate.
+//
+// Data from outside is checked like any other input: every limit below has a
+// twin in exodustWeb (Models/PrefabRules.cs and MapRules.cs), and this side
+// never trusts that side to have checked.
+
+// PlayerPrefab is the name of the prefab players spawn as (Claude's default,
+// 2026-12-05). It must have a Control: players drive it.
+const PlayerPrefab = "character"
+
+// The limits of design data.
+const (
+	MaxPrefabs = 1024                  // in one Content
+	MaxSpawns  = MaxPlayersPerInstance // spawn points per map: one per player at most
+	MaxPlaced  = 10_000                // entities one map places
+
+	maxNameLength = 64
+
+	minMassG, maxMassG       = 100, 1_000_000 // 0.1 kg to a tonne
+	minRadiusMM, maxRadiusMM = 10, 10_000
+	maxHeightMM              = 100_000
+	maxReachMM               = 100_000 // how far a box reaches from its entity's origin
+	maxFrictionMilli         = 2_000
+	maxRestitutionMilli      = 1_000
+	minSpeedMM, maxSpeedMM   = 10, 40_000       // 1 cm/s to 40 m/s, physicsConfig's cap
+	minAccelMM, maxAccelMM   = 100, 1_000_000   // 0.1 to 1 000 m/s²
+	maxTurnMilliDeg          = 3_600_000        // 3 600°/s: 120° per tick, well below half a turn
+	fullTurnMilliDeg         = 360_000          // a heading goes from 0 up to this
+	maxPlacedZMM             = edgeCeilMM       // above it, the world edge removes things
+	maxCoordinateMM          = MaxSideMM        // no map point is further than this from the origin
+	southFacing              = physics.HalfTurn // how prefabs are made, as their models are
+	quarterTurnBits          = 30               // an Angle's top two bits count quarter turns
+	halfQuarterTurn          = physics.QuarterTurn / 2
+)
+
+// PrefabSpec is a prefab as designed: exodustWeb's PrefabDocument. A nil
+// component (or a false Control) is one its entities don't get.
+type PrefabSpec struct {
+	Name     string
+	Body     *BodySpec
+	Collider *ColliderSpec
+	Control  bool // a player or a brain drives its entities
+	Visual   *VisualSpec
+	Mover    *MoverSpec
+}
+
+// BodySpec is how its entities move.
+type BodySpec struct {
+	Mode    string // "static", "kinematic" or "dynamic"
+	MassG   int64  // grams; dynamic bodies only
+	Gravity bool
+}
+
+// ColliderSpec is the space its entities fill, measured from the entity's
+// origin with the entity facing south, and what they collide with.
+type ColliderSpec struct {
+	Shape string // "capsule" or "box"
+
+	RadiusMM, HeightMM int64 // a capsule
+
+	// A box: how far it reaches from the origin, each way.
+	WestMM, EastMM, SouthMM, NorthMM, BottomMM, TopMM int64
+
+	Layer            string   // the one layer it is on: "world", "character", "npc", "prop", "projectile" or "zone"
+	CollidesWith     []string // the layers it collides with; "world" is added whatever this says
+	FrictionMilli    int64
+	RestitutionMilli int64
+	Active, Zone     bool
+}
+
+// VisualSpec is what the browsers draw.
+type VisualSpec struct {
+	Model   string // wwwroot/game/assets/<Model>.glb in exodustWeb
+	Visible bool
+}
+
+// MoverSpec is how its entities walk under their own power.
+type MoverSpec struct {
+	SpeedMM         int64 // top speed, mm per second
+	AccelMM         int64 // speeding up, mm per second²
+	DecelMM         int64 // stopping on the ground, mm per second²
+	AirControlMilli int64 // thousandths of that push kept in the air
+	TurnMilliDeg    int64 // turning to face where it walks, thousandths of a degree per second
+}
+
+// SpawnSpec is a point where players appear: a position on the floor and the
+// heading they face, like a compass.
+type SpawnSpec struct {
+	XMM, YMM        int64
+	HeadingMilliDeg int64
+}
+
+// PlacementSpec is an entity a map puts in the world when it starts.
+type PlacementSpec struct {
+	Prefab          string // a prefab's name
+	XMM, YMM, ZMM   int64
+	HeadingMilliDeg int64
+
+	// Overrides of its prefab's switches; nil: as the prefab says. One for a
+	// component the prefab doesn't have changes nothing.
+	Visible, Active, Gravity *bool
+}
+
+// ContentSpec is everything an instance plays, as designed: the level (the
+// map's grid, already built), the prefabs (every one the map uses, the
+// players' included), the spawn points and the placed entities.
+type ContentSpec struct {
+	Level   *Level
+	Prefabs []PrefabSpec
+	Spawns  []SpawnSpec // none: players appear in the middle of the floor cells, facing south
+	Placed  []PlacementSpec
+}
+
+// NewContent checks spec and builds the Content it describes. Anything wrong
+// gives an error that says where, never a half-built Content. The prefabs get
+// their PrefabIDs in the order of their names, so the same spec always gives
+// the same ids.
+func NewContent(spec ContentSpec) (*Content, error) {
+	lv := spec.Level
+	if lv == nil {
+		return nil, errors.New("there is no level")
+	}
+	if len(spec.Prefabs) > MaxPrefabs {
+		return nil, fmt.Errorf("%d prefabs; at most %d", len(spec.Prefabs), MaxPrefabs)
+	}
+	specs := slices.Clone(spec.Prefabs)
+	slices.SortFunc(specs, func(a, b PrefabSpec) int { return strings.Compare(a.Name, b.Name) })
+
+	c := &Content{Level: lv, Prefabs: make([]Prefab, 0, len(specs))}
+	ids := make(map[string]PrefabID, len(specs)) // only looked up, never walked
+	for i, ps := range specs {
+		if _, taken := ids[ps.Name]; taken {
+			return nil, fmt.Errorf("two prefabs are called %q", ps.Name)
+		}
+		p, err := ps.build()
+		if err != nil {
+			return nil, fmt.Errorf("prefab %q: %w", ps.Name, err)
+		}
+		c.Prefabs = append(c.Prefabs, p)
+		ids[ps.Name] = PrefabID(i + 1)
+	}
+
+	player, ok := ids[PlayerPrefab]
+	if !ok {
+		return nil, fmt.Errorf("there is no prefab %q, which players spawn as", PlayerPrefab)
+	}
+	if c.Prefab(player).Control == nil {
+		return nil, fmt.Errorf("prefab %q has no Control, so players couldn't drive it", PlayerPrefab)
+	}
+	c.Character = player
+
+	if err := c.addSpawns(spec.Spawns); err != nil {
+		return nil, err
+	}
+	if err := c.addPlaced(spec.Placed, ids); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// addSpawns checks the spawn points and keeps them, or, with none, makes one
+// in the middle of every floor cell, facing south.
+func (c *Content) addSpawns(spawns []SpawnSpec) error {
+	if len(spawns) > MaxSpawns {
+		return fmt.Errorf("%d spawn points; at most %d", len(spawns), MaxSpawns)
+	}
+	for i, sp := range spawns {
+		heading, err := headingOf(sp.HeadingMilliDeg)
+		if err != nil {
+			return fmt.Errorf("spawn point %d: %w", i+1, err)
+		}
+		if !withinMap(sp.XMM) || !withinMap(sp.YMM) {
+			return fmt.Errorf("spawn point %d is outside the map", i+1)
+		}
+		pos := physics.Vec3{X: physics.FromMM(sp.XMM), Y: physics.FromMM(sp.YMM)}
+		if _, ground := c.Level.GroundAt(pos.X, pos.Y); !ground {
+			return fmt.Errorf("spawn point %d, at (%d, %d) mm, is not over the floor", i+1, sp.XMM, sp.YMM)
+		}
+		c.Spawns = append(c.Spawns, Spawn{Pos: pos, Heading: heading})
+	}
+	if len(c.Spawns) == 0 {
+		for _, centre := range c.Level.centres {
+			c.Spawns = append(c.Spawns, Spawn{Pos: centre, Heading: southFacing})
+		}
+	}
+	return nil
+}
+
+// addPlaced checks the placed entities and keeps them. ids finds a prefab by
+// its name.
+func (c *Content) addPlaced(placed []PlacementSpec, ids map[string]PrefabID) error {
+	if len(placed) > MaxPlaced {
+		return fmt.Errorf("%d placed entities; at most %d", len(placed), MaxPlaced)
+	}
+	lv := c.Level
+	west, north := lv.westMM(), lv.northMM()
+	east, south := west+int64(lv.width)*lv.cellMM, north-int64(lv.depth)*lv.cellMM
+	for i, ps := range placed {
+		id, ok := ids[ps.Prefab]
+		if !ok {
+			return fmt.Errorf("entity %d: there is no prefab %q", i+1, ps.Prefab)
+		}
+		if ps.XMM < west || ps.XMM > east || ps.YMM < south || ps.YMM > north {
+			return fmt.Errorf("entity %d (%s) is outside the map", i+1, ps.Prefab)
+		}
+		if ps.ZMM < 0 || ps.ZMM >= maxPlacedZMM {
+			return fmt.Errorf("entity %d (%s) is %d mm above the floor; it must be 0 to %d", i+1, ps.Prefab, ps.ZMM, maxPlacedZMM-1)
+		}
+		heading, err := headingOf(ps.HeadingMilliDeg)
+		if err != nil {
+			return fmt.Errorf("entity %d (%s): %w", i+1, ps.Prefab, err)
+		}
+		c.Placed = append(c.Placed, Placement{
+			Prefab:  id,
+			Pos:     physics.Vec3{X: physics.FromMM(ps.XMM), Y: physics.FromMM(ps.YMM), Z: physics.FromMM(ps.ZMM)},
+			Heading: heading,
+			Visible: overrideOf(ps.Visible),
+			Active:  overrideOf(ps.Active),
+			Gravity: overrideOf(ps.Gravity),
+		})
+	}
+	return nil
+}
+
+// build checks a prefab's design and turns it into a Prefab.
+func (ps PrefabSpec) build() (Prefab, error) {
+	if !isName(ps.Name) {
+		return Prefab{}, fmt.Errorf("a name is 1 to %d lower-case letters and digits, in groups joined by single hyphens", maxNameLength)
+	}
+	p := Prefab{Name: ps.Name}
+	if ps.Body != nil {
+		b, err := ps.Body.build()
+		if err != nil {
+			return Prefab{}, fmt.Errorf("body: %w", err)
+		}
+		p.Body = &b
+	}
+	if ps.Collider != nil {
+		if ps.Body == nil {
+			return Prefab{}, errors.New("a Collider needs a Body (a static one, if it never moves)")
+		}
+		col, err := ps.Collider.build()
+		if err != nil {
+			return Prefab{}, fmt.Errorf("collider: %w", err)
+		}
+		p.Collider = &col
+	}
+	if ps.Control {
+		p.Control = &Control{}
+	}
+	if ps.Visual != nil {
+		// The model becomes part of an address in the browser
+		// (wwwroot/game/assets/<model>.glb): nothing but a name gets in.
+		if !isName(ps.Visual.Model) {
+			return Prefab{}, fmt.Errorf("visual: the model %q is not a name", ps.Visual.Model)
+		}
+		p.Model = ps.Visual.Model
+		p.Visual = &Visual{Visible: ps.Visual.Visible}
+	}
+	if ps.Mover != nil {
+		if ps.Body == nil || !ps.Control {
+			return Prefab{}, errors.New("a Mover needs a Body and a Control")
+		}
+		m, err := ps.Mover.build()
+		if err != nil {
+			return Prefab{}, fmt.Errorf("mover: %w", err)
+		}
+		p.Mover = &m
+	}
+	return p, nil
+}
+
+func (b BodySpec) build() (Body, error) {
+	var body Body
+	switch b.Mode {
+	case "static":
+		body.Mode = physics.Static
+	case "kinematic":
+		body.Mode = physics.Kinematic
+	case "dynamic":
+		body.Mode = physics.Dynamic
+		if b.MassG < minMassG || b.MassG > maxMassG {
+			return Body{}, fmt.Errorf("a dynamic body weighs %d to %d g, not %d", minMassG, maxMassG, b.MassG)
+		}
+		// FromMM of grams is kilograms: 60 000 g -> 60 kg -> 1/60 = 1 092 raw.
+		body.InvMass = physics.Div(physics.One, physics.FromMM(b.MassG))
+	default:
+		return Body{}, fmt.Errorf("there is no mode %q", b.Mode)
+	}
+	body.Gravity = b.Gravity
+	return body, nil
+}
+
+func (c ColliderSpec) build() (Collider, error) {
+	var shape physics.Shape
+	switch c.Shape {
+	case "capsule":
+		if c.RadiusMM < minRadiusMM || c.RadiusMM > maxRadiusMM {
+			return Collider{}, fmt.Errorf("a capsule's radius is %d to %d mm, not %d", minRadiusMM, maxRadiusMM, c.RadiusMM)
+		}
+		if c.HeightMM < 2*c.RadiusMM || c.HeightMM > maxHeightMM {
+			return Collider{}, fmt.Errorf("a capsule's height is twice its radius to %d mm, not %d", maxHeightMM, c.HeightMM)
+		}
+		shape = physics.Capsule(physics.FromMM(c.RadiusMM), physics.FromMM(c.HeightMM))
+	case "box":
+		for _, side := range [...]int64{c.WestMM, c.EastMM, c.SouthMM, c.NorthMM, c.BottomMM, c.TopMM} {
+			if side < -maxReachMM || side > maxReachMM {
+				return Collider{}, fmt.Errorf("a box reaches at most %d mm from its origin", maxReachMM)
+			}
+		}
+		if c.WestMM >= c.EastMM || c.SouthMM >= c.NorthMM || c.BottomMM >= c.TopMM {
+			return Collider{}, errors.New("a box goes from west to east, south to north and bottom to top")
+		}
+		shape = physics.BoxOf(physics.BoxMM(c.WestMM, c.EastMM, c.SouthMM, c.NorthMM, c.BottomMM, c.TopMM))
+	default:
+		return Collider{}, fmt.Errorf("there is no shape %q", c.Shape)
+	}
+
+	layer, ok := layerNamed(c.Layer)
+	if !ok {
+		return Collider{}, fmt.Errorf("there is no layer %q", c.Layer)
+	}
+	mask := LayerWorld // walls always block, whatever the list says
+	for _, name := range c.CollidesWith {
+		l, ok := layerNamed(name)
+		if !ok {
+			return Collider{}, fmt.Errorf("there is no layer %q", name)
+		}
+		mask |= l
+	}
+	if c.FrictionMilli < 0 || c.FrictionMilli > maxFrictionMilli {
+		return Collider{}, fmt.Errorf("friction is 0 to %d thousandths, not %d", maxFrictionMilli, c.FrictionMilli)
+	}
+	if c.RestitutionMilli < 0 || c.RestitutionMilli > maxRestitutionMilli {
+		return Collider{}, fmt.Errorf("restitution is 0 to %d thousandths, not %d", maxRestitutionMilli, c.RestitutionMilli)
+	}
+	return Collider{
+		Shape:       shape,
+		Layer:       layer,
+		Mask:        mask,
+		Friction:    physics.FromMM(c.FrictionMilli), // thousandths, like millimetres: 500 -> 0.5
+		Restitution: physics.FromMM(c.RestitutionMilli),
+		Active:      c.Active,
+		Zone:        c.Zone,
+	}, nil
+}
+
+func (m MoverSpec) build() (Mover, error) {
+	switch {
+	case m.SpeedMM < minSpeedMM || m.SpeedMM > maxSpeedMM:
+		return Mover{}, fmt.Errorf("the speed is %d to %d mm/s, not %d", minSpeedMM, maxSpeedMM, m.SpeedMM)
+	case m.AccelMM < minAccelMM || m.AccelMM > maxAccelMM:
+		return Mover{}, fmt.Errorf("the acceleration is %d to %d mm/s², not %d", minAccelMM, maxAccelMM, m.AccelMM)
+	case m.DecelMM < minAccelMM || m.DecelMM > maxAccelMM:
+		return Mover{}, fmt.Errorf("the deceleration is %d to %d mm/s², not %d", minAccelMM, maxAccelMM, m.DecelMM)
+	case m.AirControlMilli < 0 || m.AirControlMilli > 1000:
+		return Mover{}, fmt.Errorf("air control is 0 to 1000 thousandths, not %d", m.AirControlMilli)
+	case m.TurnMilliDeg < 0 || m.TurnMilliDeg > maxTurnMilliDeg:
+		return Mover{}, fmt.Errorf("the turn rate is 0 to %d thousandths of a degree per second, not %d", maxTurnMilliDeg, m.TurnMilliDeg)
+	}
+	return Mover{
+		Walk: physics.Walker{
+			// Per second -> per tick, and per second² -> per tick²: 2 m/s is
+			// 4 369 raw per tick; 15 m/s² is 1 092 raw per tick², full speed
+			// in 4 ticks.
+			Speed:      PerTick(physics.FromMM(m.SpeedMM)),
+			Accel:      PerTick(PerTick(physics.FromMM(m.AccelMM))),
+			Decel:      PerTick(PerTick(physics.FromMM(m.DecelMM))),
+			AirControl: physics.FromMM(m.AirControlMilli),
+		},
+		// Thousandths of a degree per second -> an Angle per tick, in one
+		// division: 720 000 (720°/s) -> 24° per tick. At most 3 600 000 x 2³²,
+		// far inside an int64.
+		TurnRate: physics.Angle(m.TurnMilliDeg << 32 / (fullTurnMilliDeg * TickRate)),
+	}, nil
+}
+
+// headingOf turns thousandths of a degree, from 0 up to a full turn, into an
+// Angle: 180 000 (south) -> physics.HalfTurn.
+func headingOf(milliDeg int64) (physics.Angle, error) {
+	if milliDeg < 0 || milliDeg >= fullTurnMilliDeg {
+		return 0, fmt.Errorf("a heading is 0 up to 360 degrees, not %d thousandths", milliDeg)
+	}
+	return physics.Angle(milliDeg << 32 / fullTurnMilliDeg), nil
+}
+
+// withinMap reports whether a coordinate, in mm, could be on a map at all:
+// checked before anything multiplies it.
+func withinMap(mm int64) bool { return mm >= -maxCoordinateMM && mm <= maxCoordinateMM }
+
+// overrideOf turns an optional switch from the map into an Override.
+func overrideOf(b *bool) Override {
+	switch {
+	case b == nil:
+		return AsPrefab
+	case *b:
+		return On
+	}
+	return Off
+}
+
+// isName reports whether s is a name: 1 to maxNameLength lower-case letters
+// and digits, in groups joined by single hyphens ("garden-chair"), the same
+// rule as exodustWeb's PrefabRules.IsName.
+func isName(s string) bool {
+	if len(s) == 0 || len(s) > maxNameLength || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for i := range len(s) {
+		switch ch := s[i]; {
+		case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9':
+		case ch == '-' && s[i-1] != '-': // never first (checked above), never twice in a row
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// facing returns shape turned to face heading. Prefabs are made facing south,
+// as their models are (../COORDINATES.md). A capsule is round: it stays as it
+// is. Physics boxes never turn (they stay aligned with the axes), so a box
+// turns by the quarter turn nearest to heading, exactly (Claude's default,
+// 2026-12-05). The map editor draws them the same way.
+func facing(shape physics.Shape, heading physics.Angle) physics.Shape {
+	if shape.Kind != physics.BoxShape {
+		return shape
+	}
+	quarters := (heading - southFacing + halfQuarterTurn) >> quarterTurnBits // 0 to 3, clockwise from south
+	b := shape.Box
+	for range quarters {
+		// A quarter turn clockwise, seen from above: (x, y) -> (y, -x).
+		b = physics.Box{
+			Min: physics.Vec3{X: b.Min.Y, Y: -b.Max.X, Z: b.Min.Z},
+			Max: physics.Vec3{X: b.Max.Y, Y: -b.Min.X, Z: b.Max.Z},
+		}
+	}
+	shape.Box = b
+	return shape
+}

@@ -1,22 +1,60 @@
 # cmd/server
 
-> **Authorship**: text by Claude (2026-11-26, rewritten 2026-12-03); it replaced an earlier version
-> by Alguien. Design: one tab per player, one instance per map, 1024-player cap (Sergio); atomic
-> latest keys, press latch, polling with ETag, per-instance loops (Claude).
+> **Authorship**: text by Claude (2026-11-26, rewritten 2026-12-03, protocol and content updated
+> 2026-12-04 in plan step 3); it replaced an earlier version by Claude (2026-10-08, in a session that
+> is no longer on Sergio's machine). Design: one tab per player, one instance per map, 1024-player
+> cap (Sergio); atomic latest keys, press latch, polling with ETag, per-instance loops (Claude);
+> protocol v2 with version and sequence numbers (asked for by the Shared/protocol notes, Claude's
+> proposal of 2026-10-08, accepted by Sergio; built by Claude, in the plan Sergio accepted);
+> protocol v3 with keys relative to
+> where the player looks (Sergio's controls of 2026-12-02; built by Claude, updated here 2026-12-05).
+> Prefabs read with the map, in one answer whose label covers every prefab, and design numbers read
+> as exact thousandths: Claude, 2026-12-05 (plan step 6, in the plan Sergio accepted; the details
+> are Claude's defaults, listed in `../../ARCHITECTURE.md` section 13). Brains (plan step 7, the
+> same day): one host goroutine per instance and inputs addressed by entity are Sergio's choices,
+> on Claude's options; how wander and patrol walk are Claude's defaults. Network at scale (plan
+> step 9, the same day): deltas against the last snapshot sent, a binary format of our own, 30
+> snapshots a second and the messages in package `protocol` are Sergio's choices, on Claude's
+> options; the 100 m / 110 m view and its grid are Claude's defaults.
 
 Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
 
 - `accounts.go`: player numbers and "one tab per player", server-wide (a mutex; no world state).
 - `realm.go`: the realm's open-world instance, and swapping it when its map changes
   (new instance first, then the old one closes with code 4001).
-- `instance.go`: one copy of a map being played. Its loop goroutine is the only one that touches
-  its world state, its tabs and its inputs. Per tick: combine each account's keys, `sim.Tick`,
-  broadcast a snapshot. Admission: one seat per chair, up to the map's player cap (close 4002).
-- `mapsource.go`: asks exodustWeb for the realm's map at startup and every 5 s (ETag / 304).
-  exodustWeb down: keep playing. No map: the built-in Z.
-- `ws.go`, `auth.go`: one goroutine per tab. Token first; then keys in (an atomic value, latest
-  wins, plus the press latch) and snapshots out (a writer goroutine).
-- `protocol.go`: message formats and closing codes. The browser side is `wwwroot/game/net.js`.
+- `instance.go`: one copy of a map being played, with its `sim.Content` (the map, its prefabs,
+  spawn points and placed entities). Its loop goroutine is the only one that touches its world
+  state, its tabs and its inputs. Per tick: combine each account's keys and read what each brain
+  asks for, `sim.Tick` (in place), show the brains the result, and send every tab its own
+  snapshot. Admission: one seat per Character, up to the map's player cap (close 4002); NPCs take
+  none.
+- `interest.go`: what each tab hears about. The visible entities go into a grid of 110 m cells
+  once per snapshot; each tab gets what is within 100 m of its Character (it loses sight of
+  things beyond 110 m), and only what changed since its last snapshot. A snapshot the tab's queue
+  had no room for makes the next one a keyframe.
+- `brains.go`: what drives the NPCs, outside the tick. Each instance with brains has a brain host,
+  a goroutine that gets a frame after every tick (where each brain's entity stands), lets every
+  brain think, and leaves what each asks for in an atomic value; the loop turns changes into
+  `Hold` inputs addressed to the entity. Two brains: `wander` (random points within a radius of
+  home, over the floor) and `patrol` (a route, in a circle or back and forth), each standing still
+  a while at every point. A brain that panics stops; the world doesn't.
+- `mapsource.go`: asks exodustWeb for the realm's map, with the prefabs it uses, at startup and
+  every 5 s (ETag / 304). The label changes with any prefab, so a new one reloads the world only
+  when the map or one of its prefabs has a new revision. exodustWeb down: keep playing. No map:
+  the built-in Z.
+- `content.go`: the map document (version 2, with its entities' brains) and prefab documents
+  (version 1) as exodustWeb sends them, read into `sim`'s design data. Numbers in metres,
+  kilograms and degrees are read exactly as whole thousandths from their text, never through a
+  float; `sim.NewContent` then checks it all.
+- `ws.go`, `auth.go`: one goroutine per tab. Token first; then keys and yaw in (atomic values,
+  latest wins, plus the press latch; an input of another protocol version closes the tab with
+  4003, one with an old "seq" is dropped) and messages out (a writer goroutine: the welcome as
+  text, snapshots as binary). If a player has two tabs for a moment, their keys are combined and
+  the yaw comes from the newest tab.
+- `protocol.go`: the server's side of the messages, which are defined in package `protocol`
+  (`../../protocol`, version 4): the welcome, an entity as clients see it (millimetres, 16-bit
+  headings), keys from an input, and the closing codes for the WebSocket library. The browser side
+  is `wwwroot/game/net.js`, `snapshot.js` and `main.js`.
 
 Every send to an instance's loop goes through a `select` with its `done` channel, so a tab never
 waits forever on an instance that has ended.

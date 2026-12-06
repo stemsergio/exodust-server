@@ -23,7 +23,7 @@ const BufferTicks = 6
 // takePress reports whether key k (a single key, like KeyUp) was pressed in the
 // last BufferTicks ticks, this one included, and not used yet. If so, it marks
 // the press as used, so it can't trigger a second action.
-func takePress(c *Chair, k Keys, now int64) bool {
+func takePress(c *Control, k Keys, now int64) bool {
 	bit := bits.TrailingZeros8(uint8(k)) // KeyUp (0b0001) -> 0, KeyRight (0b1000) -> 3
 	pressedAt := c.LastPress[bit]
 	if pressedAt == 0 || now-pressedAt >= BufferTicks {

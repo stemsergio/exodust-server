@@ -1,16 +1,31 @@
 package sim
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	"exodust/server/physics"
 )
 
 // testLevel is the Tetris Z with 3 m cells: the grid spans x = -4.5..4.5 m
 // (west to east) and y = -3..3 m (south to north); world.go draws the same Z
 // with 5 m cells. The expected numbers in the tests below come from it.
 // Axes: X east, Y north (../COORDINATES.md).
-var testLevel = mustLevel([]string{"##.", ".##"}, 3000)
+var (
+	testLevel   = mustLevel([]string{"##.", ".##"}, 3000)
+	testContent = builtinContent(testLevel)
+
+	// characterShape is the Character's capsule; characterBox, the square
+	// footprint the walls stop it by (its Bounds), measured from its origin.
+	characterShape = testContent.Prefab(testContent.Character).Collider.Shape
+	characterBox   = characterShape.Bounds()
+
+	// walkSpeed is how fast the built-in Character walks: 2 m/s, per tick
+	// because sim counts ticks. 131 072 / 30 = 4 369 raw (0.0667 m) per tick.
+	walkSpeed = PerTick(physics.FromMM(2000))
+)
 
 func mustLevel(rows []string, cellMM int64) *Level {
 	lv, err := NewLevel(LevelConfig{Rows: rows, CellMM: cellMM})
@@ -21,55 +36,91 @@ func mustLevel(rows []string, cellMM int64) *Level {
 }
 
 // allWalls returns every wall of lv, from every cell.
-func allWalls(lv *Level) []Rect {
-	var all []Rect
+func allWalls(lv *Level) []physics.Box {
+	var all []physics.Box
 	for _, cellWalls := range lv.walls {
 		all = append(all, cellWalls...)
 	}
 	return all
 }
 
-// joined returns a fresh world where player p has just joined. Being the first
-// chair, it stands at the first spawn: the centre of cell 0,0, at (-3, +1.5) m.
-func joined(p PlayerID) State {
-	return Tick(testLevel, State{}, []Input{{Kind: Join, Player: p}})
+// joinedOn returns a new world on content c where player p has just joined.
+func joinedOn(c *Content, p PlayerID) *State {
+	s := NewState(c)
+	Tick(c, s, []Input{{Kind: Join, Player: p}})
+	return s
 }
 
-// holding returns s after n ticks of player p holding keys. The Hold input
-// goes in on the first of those ticks.
-func holding(s State, p PlayerID, keys Keys, n int) State {
-	s = Tick(testLevel, s, []Input{{Kind: Hold, Player: p, Keys: keys}})
+// joined returns a new world on the test Z where player p has just joined.
+// Being the first Character, it stands at the first spawn: the centre of
+// cell 0,0, at (-3, +1.5) m.
+func joined(p PlayerID) *State { return joinedOn(testContent, p) }
+
+// holding ticks s n times with player p holding keys, and returns it. The
+// Hold input goes in on the first of those ticks.
+func holding(s *State, p PlayerID, keys Keys, n int) *State {
+	Tick(testContent, s, []Input{{Kind: Hold, Player: p, Keys: keys}})
 	for i := 1; i < n; i++ {
-		s = Tick(testLevel, s, nil)
+		Tick(testContent, s, nil)
 	}
 	return s
 }
 
-// run returns s after n ticks with no inputs.
-func run(s State, n int) State {
+// run ticks s n times with no inputs, and returns it.
+func run(s *State, n int) *State {
 	for i := 0; i < n; i++ {
-		s = Tick(testLevel, s, nil)
+		Tick(testContent, s, nil)
 	}
 	return s
 }
 
-// tap returns s after one tick in which player p pressed keys (and may have
-// released them already: Keys is empty).
-func tap(s State, p PlayerID, keys Keys) State {
-	return Tick(testLevel, s, []Input{{Kind: Hold, Player: p, Pressed: keys}})
+// tap ticks s once with player p pressing keys (and maybe releasing them
+// already: Keys is empty), and returns it.
+func tap(s *State, p PlayerID, keys Keys) *State {
+	Tick(testContent, s, []Input{{Kind: Hold, Player: p, Pressed: keys}})
+	return s
 }
 
-// equal compares two states. States can't use ==, because they contain a slice.
-func equal(a, b State) bool {
-	return a.Counter == b.Counter && slices.Equal(a.Chairs, b.Chairs)
+// characterOf returns copies of player p's Character's Transform and Control.
+func characterOf(t *testing.T, s *State, p PlayerID) (Transform, Control) {
+	t.Helper()
+	id, ok := s.players[p]
+	tr := component(s, &s.transforms, transformKind, id)
+	ctl := component(s, &s.controls, controlKind, id)
+	if !ok || tr == nil || ctl == nil {
+		t.Fatalf("player %d has no Character", p)
+	}
+	return *tr, *ctl
+}
+
+// posOf returns where player p's Character is.
+func posOf(t *testing.T, s *State, p PlayerID) physics.Vec3 {
+	t.Helper()
+	tr, _ := characterOf(t, s, p)
+	return tr.Pos
+}
+
+// sameState reports whether a and b hold the same world. States can't use
+// ==: they hold slices and a map.
+func sameState(a, b *State) bool {
+	return a.Counter == b.Counter &&
+		slices.Equal(a.slots, b.slots) && slices.Equal(a.free, b.free) &&
+		sameTable(a.transforms, b.transforms) && sameTable(a.bodies, b.bodies) &&
+		sameTable(a.colliders, b.colliders) && sameTable(a.controls, b.controls) &&
+		sameTable(a.visuals, b.visuals) && sameTable(a.movers, b.movers) &&
+		maps.Equal(a.players, b.players)
+}
+
+func sameTable[C comparable](a, b table[C]) bool {
+	return slices.Equal(a.rows, b.rows) && slices.Equal(a.owners, b.owners)
 }
 
 // ----------------------------------------------------------------- ticking
 
 func TestTickIncrementsCounter(t *testing.T) {
-	s := State{}
+	s := NewState(testContent)
 	for i := int64(1); i <= 3; i++ {
-		s = Tick(testLevel, s, nil)
+		Tick(testContent, s, nil)
 		if s.Counter != i {
 			t.Fatalf("after %d ticks: got Counter=%d, want %d", i, s.Counter, i)
 		}
@@ -77,174 +128,378 @@ func TestTickIncrementsCounter(t *testing.T) {
 }
 
 func TestTickIsDeterministic(t *testing.T) {
-	in := []Input{{Kind: Hold, Player: 1, Keys: KeyUp | KeyRight}}
+	in := []Input{{Kind: Hold, Player: 1, Keys: KeyForward | KeyRight}}
 	a, b := joined(1), joined(1)
-	if !equal(Tick(testLevel, a, in), Tick(testLevel, b, in)) {
+	Tick(testContent, a, in)
+	Tick(testContent, b, in)
+	if !sameState(a, b) {
 		t.Fatal("same state and inputs produced different results")
 	}
 }
 
-func TestTickDoesNotChangeItsInput(t *testing.T) {
+func TestCloneSharesNothing(t *testing.T) {
 	s := joined(1)
-	before := s.Chairs[0]
-	_ = Tick(testLevel, s, []Input{{Kind: Hold, Player: 1, Keys: KeyRight}})
-	if s.Counter != 1 || s.Chairs[0] != before {
-		t.Fatalf("Tick changed the caller's state: counter %d, chair %+v -> %+v", s.Counter, before, s.Chairs[0])
+	before := s.Clone()
+	if !sameState(s, before) {
+		t.Fatal("a clone differs from its original")
+	}
+	Tick(testContent, s, []Input{{Kind: Hold, Player: 1, Keys: KeyRight}, {Kind: Join, Player: 2}})
+	if before.Counter != 1 || before.Players() != 1 || posOf(t, before, 1) == posOf(t, s, 1) {
+		t.Fatal("ticking the original changed its clone")
+	}
+}
+
+// ----------------------------------------------------------------- entities
+
+func TestTheWorldStartsWithTheChair(t *testing.T) {
+	views := NewState(testContent).AppendVisible(nil)
+	want := testLevel.centres[len(testLevel.centres)-1] // the centre of cell 1,2: (+3, -1.5) m
+	if len(views) != 1 || views[0].Prefab != gardenChairPrefab || views[0].Pos != want || views[0].Player != 0 {
+		t.Fatalf("got %+v, want only the garden chair at %v", views, want)
+	}
+}
+
+func TestFirstCharacterSpawnsInTheFirstCell(t *testing.T) {
+	s := joined(7)
+	tr, ctl := characterOf(t, s, 7)
+	want := physics.Vec3{X: physics.FromMM(-3000), Y: physics.FromMM(1500)}
+	if tr.Pos != want || tr.Heading != physics.HalfTurn || ctl.Player != 7 {
+		t.Fatalf("got %+v driven by %d, want at %v facing south, driven by 7", tr, ctl.Player, want)
+	}
+}
+
+func TestCharactersSpawnApart(t *testing.T) {
+	s := NewState(testContent)
+	Tick(testContent, s, []Input{{Kind: Join, Player: 1}, {Kind: Join, Player: 2}})
+	if s.Players() != 2 {
+		t.Fatalf("got %d players, want 2", s.Players())
+	}
+	if posOf(t, s, 1) == posOf(t, s, 2) {
+		t.Fatal("both Characters spawned in the same place")
+	}
+}
+
+func TestJoinTwiceKeepsOneCharacter(t *testing.T) {
+	s := joined(1)
+	Tick(testContent, s, []Input{{Kind: Join, Player: 1}})
+	if s.Players() != 1 || s.Entities() != 2 { // the Character and the chair
+		t.Fatalf("got %d players and %d entities, want 1 and 2", s.Players(), s.Entities())
+	}
+}
+
+func TestEveryColliderHasTheWorldLayer(t *testing.T) {
+	// A prefab whose mask forgets the walls still gets them: nothing walks
+	// through walls by mistake.
+	c := builtinContent(testLevel)
+	c.Prefabs[characterPrefab-1].Collider = &Collider{Shape: characterShape, Layer: LayerCharacter, Active: true}
+	s := joinedOn(c, 1)
+	for _, col := range s.colliders.rows {
+		if col.Mask&LayerWorld == 0 {
+			t.Fatalf("collider %+v has no World layer", col)
+		}
+	}
+}
+
+// checkRows fails unless every row of an array (its owners and kind k)
+// belongs to a living entity whose slot points back at that same row.
+func checkRows(t *testing.T, s *State, owners []uint32, k kind) {
+	t.Helper()
+	for r, i := range owners {
+		if sl := s.slots[i]; !sl.alive || sl.rows[k] != int32(r) {
+			t.Fatalf("kind %d: row %d says slot %d owns it, but that slot points at row %d (alive %v)", k, r, i, sl.rows[k], sl.alive)
+		}
+	}
+}
+
+func TestDespawnKeepsTheArraysPacked(t *testing.T) {
+	s := NewState(testContent) // the chair
+	Tick(testContent, s, []Input{{Kind: Join, Player: 1}, {Kind: Join, Player: 2}, {Kind: Join, Player: 3}})
+	s.despawn(s.players[2]) // one in the middle: another entity's row moves into its place
+	delete(s.players, 2)
+	if s.Entities() != 3 {
+		t.Fatalf("got %d entities, want 3", s.Entities())
+	}
+	checkRows(t, s, s.transforms.owners, transformKind)
+	checkRows(t, s, s.bodies.owners, bodyKind)
+	checkRows(t, s, s.colliders.owners, colliderKind)
+	checkRows(t, s, s.controls.owners, controlKind)
+	checkRows(t, s, s.visuals.owners, visualKind)
+	if posOf(t, s, 1) == posOf(t, s, 3) {
+		t.Fatal("the Characters that stayed got mixed up")
+	}
+}
+
+func TestStaleIDsNameNothing(t *testing.T) {
+	s := joined(1)
+	old := s.players[1]
+	// The Character goes (its player waited out the window) and the next
+	// entity takes its slot: the old id must not reach the new entity.
+	Tick(testContent, s, []Input{{Kind: Leave, Player: 1}})
+	run(s, ReconnectTicks)
+	if s.HasPlayer(1) {
+		t.Fatal("the Character is still there")
+	}
+	Tick(testContent, s, []Input{{Kind: Join, Player: 2}})
+	fresh := s.players[2]
+	if fresh.slot() != old.slot() || fresh == old {
+		t.Fatalf("old id %d, new id %d: want the same slot with a new generation", old, fresh)
+	}
+	if component(s, &s.transforms, transformKind, old) != nil {
+		t.Fatal("the old id still finds an entity")
 	}
 }
 
 // ----------------------------------------------------------------- joining and leaving
 
-func TestFirstChairSpawnsInTheFirstCell(t *testing.T) {
-	s := joined(7)
-	want := []Chair{{Player: 7, X: FromMM(-3000), Y: FromMM(1500)}}
-	if !slices.Equal(s.Chairs, want) {
-		t.Fatalf("got %+v, want %+v", s.Chairs, want)
-	}
-}
-
-func TestChairsSpawnApart(t *testing.T) {
-	s := Tick(testLevel, State{}, []Input{{Kind: Join, Player: 1}, {Kind: Join, Player: 2}})
-	if len(s.Chairs) != 2 {
-		t.Fatalf("got %d chairs, want 2", len(s.Chairs))
-	}
-	a, b := s.Chairs[0], s.Chairs[1]
-	if a.X == b.X && a.Y == b.Y {
-		t.Fatal("both chairs spawned in the same place")
-	}
-}
-
-func TestChairsStaySortedByPlayer(t *testing.T) {
-	s := Tick(testLevel, State{}, []Input{{Kind: Join, Player: 5}, {Kind: Join, Player: 2}, {Kind: Join, Player: 9}})
-	var got []PlayerID
-	for _, c := range s.Chairs {
-		got = append(got, c.Player)
-	}
-	if want := []PlayerID{2, 5, 9}; !slices.Equal(got, want) {
-		t.Fatalf("players in order %v, want %v", got, want)
-	}
-}
-
-func TestJoinTwiceKeepsOneChair(t *testing.T) {
-	s := Tick(testLevel, joined(1), []Input{{Kind: Join, Player: 1}})
-	if len(s.Chairs) != 1 {
-		t.Fatalf("got %d chairs, want 1", len(s.Chairs))
-	}
-}
-
 // leftAfter returns a world where player 1 walked east for `walk` ticks,
-// then lost the connection.
-func leftAfter(walk int) State {
+// let go and came to a stop, then lost the connection.
+func leftAfter(walk int) *State {
 	s := holding(joined(1), 1, KeyRight, walk)
-	return Tick(testLevel, s, []Input{{Kind: Leave, Player: 1}})
+	holding(s, 1, 0, 10) // it slows down for a few ticks after letting go
+	Tick(testContent, s, []Input{{Kind: Leave, Player: 1}})
+	return s
 }
 
-func TestLeaveKeepsTheChairStillInTheWorld(t *testing.T) {
+func TestLeaveKeepsTheCharacterStillInTheWorld(t *testing.T) {
 	s := leftAfter(10)
-	if len(s.Chairs) != 1 {
-		t.Fatalf("got %d chairs after leaving, want 1 (waiting for its player)", len(s.Chairs))
-	}
-	x := s.Chairs[0].X
-	s = run(s, 30)
-	if c := s.Chairs[0]; c.X != x || c.Held != 0 {
-		t.Fatalf("disconnected chair moved or still holds keys: X %d -> %d, Held %04b", x, c.X, c.Held)
+	where := posOf(t, s, 1)
+	run(s, 30)
+	if tr, ctl := characterOf(t, s, 1); tr.Pos != where || ctl.Held != 0 {
+		t.Fatalf("disconnected Character moved or still holds keys: %v -> %v, held %04b", where, tr.Pos, ctl.Held)
 	}
 }
 
 func TestReconnectInTimeKeepsThePosition(t *testing.T) {
 	s := leftAfter(10)
-	where := s.Chairs[0]
-	s = run(s, ReconnectTicks-2) // still inside the window
-	s = Tick(testLevel, s, []Input{{Kind: Join, Player: 1}})
-	if len(s.Chairs) != 1 {
-		t.Fatalf("got %d chairs, want 1", len(s.Chairs))
-	}
-	if c := s.Chairs[0]; c.X != where.X || c.Y != where.Y || c.DisconnectedAt != 0 {
-		t.Fatalf("got %+v, want the same chair back at (%d, %d), connected", c, where.X, where.Y)
+	where := posOf(t, s, 1)
+	run(s, ReconnectTicks-2) // still inside the window
+	Tick(testContent, s, []Input{{Kind: Join, Player: 1}})
+	tr, ctl := characterOf(t, s, 1)
+	if s.Players() != 1 || tr.Pos != where || ctl.DisconnectedAt != 0 {
+		t.Fatalf("got %+v, %d players; want the same Character back at %v, connected", tr, s.Players(), where)
 	}
 }
 
-func TestChairIsRemovedWhenTheWindowEnds(t *testing.T) {
+func TestCharacterIsRemovedWhenTheWindowEnds(t *testing.T) {
 	s := leftAfter(10)
-	s = run(s, ReconnectTicks)
-	if len(s.Chairs) != 0 {
-		t.Fatalf("got %d chairs after %d ticks disconnected, want 0", len(s.Chairs), ReconnectTicks)
+	run(s, ReconnectTicks)
+	if s.HasPlayer(1) || s.Entities() != 1 { // only the chair is left
+		t.Fatalf("after %d ticks disconnected: player there %v, %d entities; want gone, 1", ReconnectTicks, s.HasPlayer(1), s.Entities())
 	}
-	s = Tick(testLevel, s, []Input{{Kind: Join, Player: 1}}) // too late: a new chair at the spawn
-	spawn := testLevel.spawns[0]
-	if c := s.Chairs[0]; c.X != spawn.X || c.Y != spawn.Y {
-		t.Fatalf("late rejoin at (%d, %d), want the spawn (%d, %d)", c.X, c.Y, spawn.X, spawn.Y)
+	Tick(testContent, s, []Input{{Kind: Join, Player: 1}}) // too late: a new Character at the spawn
+	if got, want := posOf(t, s, 1), testLevel.centres[0]; got != want {
+		t.Fatalf("late rejoin at %v, want the spawn %v", got, want)
 	}
 }
 
 func TestLeaveDropsBufferedPresses(t *testing.T) {
-	s := tap(joined(1), 1, KeyUp)
-	s = Tick(testLevel, s, []Input{{Kind: Leave, Player: 1}})
-	c := s.Chairs[0]
-	if takePress(&c, KeyUp, s.Counter) {
+	s := tap(joined(1), 1, KeyForward)
+	Tick(testContent, s, []Input{{Kind: Leave, Player: 1}})
+	_, ctl := characterOf(t, s, 1)
+	if takePress(&ctl, KeyForward, s.Counter) {
 		t.Fatal("a disconnected player's press was still usable")
 	}
 }
 
-func TestInputsForPlayersWithoutAChairChangeNothing(t *testing.T) {
+func TestInputsForPlayersWithoutACharacterChangeNothing(t *testing.T) {
 	s := joined(1)
-	got := Tick(testLevel, s, []Input{{Kind: Hold, Player: 2, Keys: KeyRight}, {Kind: Leave, Player: 3}})
-	if !slices.Equal(got.Chairs, s.Chairs) {
-		t.Fatalf("chairs changed: %+v -> %+v", s.Chairs, got.Chairs)
+	before := s.Clone()
+	Tick(testContent, s, []Input{{Kind: Hold, Player: 2, Keys: KeyRight}, {Kind: Leave, Player: 3}})
+	before.Counter++ // the tick itself still counts
+	if !sameState(s, before) {
+		t.Fatal("inputs for players without a Character changed the world")
 	}
 }
 
 // ----------------------------------------------------------------- moving
 
-func TestHoldMovesEveryTickUntilReleased(t *testing.T) {
-	start := joined(1)
-	x0 := start.Chairs[0].X
-	s := holding(start, 1, KeyRight, 10)
-	if got, want := s.Chairs[0].X-x0, 10*chairStep; got != want {
-		t.Fatalf("after 10 ticks moved %d, want %d", got, want)
-	}
-	s = holding(s, 1, 0, 10)
-	if got, want := s.Chairs[0].X-x0, 10*chairStep; got != want {
-		t.Fatalf("kept moving after release: moved %d, want %d", got, want)
-	}
+// stepOf returns how far player p's Character moves in one more tick of
+// holding keys while looking along yaw.
+func stepOf(t *testing.T, s *State, p PlayerID, keys Keys, yaw physics.Angle) physics.Vec3 {
+	t.Helper()
+	before := posOf(t, s, p)
+	Tick(testContent, s, []Input{{Kind: Hold, Player: p, Keys: keys, Yaw: yaw}})
+	return posOf(t, s, p).Sub(before)
 }
 
-func TestArrowDirections(t *testing.T) {
-	cases := []struct {
-		keys         Keys
-		wantX, wantY Fixed // how far one tick moves the chair
-	}{
-		{KeyRight, chairStep, 0}, // right = east = +X
-		{KeyLeft, -chairStep, 0},
-		{KeyUp, 0, chairStep}, // up = north = +Y
-		{KeyDown, 0, -chairStep},
-		{KeyLeft | KeyRight, 0, 0}, // opposite arrows cancel out
-		{KeyUp | KeyDown, 0, 0},
-		{KeyUp | KeyRight, chairDiagonalStep, chairDiagonalStep}, // north-east
+func TestWalkingSpeedsUpThenSlowsDown(t *testing.T) {
+	s := joined(1)
+	// Full speed in 4 ticks (the last raw unit on the 5th), then steady.
+	for tick, want := range []physics.Fixed{1092, 2184, 3276, 4368, walkSpeed, walkSpeed} {
+		if got := stepOf(t, s, 1, KeyRight, 0); got != (physics.Vec3{X: want}) {
+			t.Fatalf("tick %d holding right: moved %v, want %d east", tick+1, got, want)
+		}
 	}
-	for _, tc := range cases {
-		start := joined(1)
-		c := holding(start, 1, tc.keys, 1).Chairs[0]
-		dx, dy := c.X-start.Chairs[0].X, c.Y-start.Chairs[0].Y
-		if dx != tc.wantX || dy != tc.wantY {
-			t.Errorf("keys %04b: moved (%d, %d), want (%d, %d)", tc.keys, dx, dy, tc.wantX, tc.wantY)
+	// Let go: stopped within 3 ticks, and then still.
+	for range 3 {
+		stepOf(t, s, 1, 0, 0)
+	}
+	for range 10 {
+		if got := stepOf(t, s, 1, 0, 0); got != (physics.Vec3{}) {
+			t.Fatalf("still moving after letting go: %v", got)
 		}
 	}
 }
 
-func TestDiagonalIsNotFaster(t *testing.T) {
-	straight := int64(chairStep) * int64(chairStep)
-	diagonal := 2 * int64(chairDiagonalStep) * int64(chairDiagonalStep)
-	// Rounding toward zero makes the diagonal a hair shorter, never longer.
-	if diagonal > straight || straight-diagonal > straight/1000 {
-		t.Fatalf("diagonal step² = %d, straight step² = %d: more than 0.1%% apart", diagonal, straight)
+func TestKeysAreRelativeToWhereYouLook(t *testing.T) {
+	east, west := physics.QuarterTurn, 3*physics.QuarterTurn
+	cases := []struct {
+		name string
+		keys Keys
+		yaw  physics.Angle
+		want physics.Vec3 // how far one tick at full speed moves the Character
+	}{
+		{"forward, looking north", KeyForward, 0, physics.Vec3{Y: walkSpeed}},
+		{"back, looking north", KeyBack, 0, physics.Vec3{Y: -walkSpeed}},
+		{"right, looking north", KeyRight, 0, physics.Vec3{X: walkSpeed}},
+		{"left, looking north", KeyLeft, 0, physics.Vec3{X: -walkSpeed}},
+		{"forward, looking east", KeyForward, east, physics.Vec3{X: walkSpeed}},
+		{"right, looking east", KeyRight, east, physics.Vec3{Y: -walkSpeed}},
+		{"forward, looking west", KeyForward, west, physics.Vec3{X: -walkSpeed}},
+		{"left and right cancel out", KeyLeft | KeyRight, 0, physics.Vec3{}},
+		{"forward and back cancel out", KeyForward | KeyBack, east, physics.Vec3{}},
+	}
+	for _, tc := range cases {
+		s := joined(1)
+		for range 10 {
+			stepOf(t, s, 1, tc.keys, tc.yaw)
+		}
+		if got := stepOf(t, s, 1, tc.keys, tc.yaw); got != tc.want {
+			t.Errorf("%s: moved %v per tick, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDiagonalsAreNotFaster(t *testing.T) {
+	s := joined(1)
+	var step physics.Vec3
+	for range 12 {
+		step = stepOf(t, s, 1, KeyForward|KeyRight, 0) // north-east
+	}
+	if step.X <= 0 || step.Y <= 0 {
+		t.Fatalf("forward and right looking north moved %v, want north-east", step)
+	}
+	if l := step.Length(); l > walkSpeed+2 || l < walkSpeed-4 {
+		t.Fatalf("diagonal step %d long, want walking speed %d", l, walkSpeed)
+	}
+}
+
+func TestCharactersFaceWhereTheyWalk(t *testing.T) {
+	s := joined(1) // facing south
+	for range 10 {
+		stepOf(t, s, 1, KeyRight, 0) // east: a quarter turn away, 4 ticks at 24° each
+	}
+	if tr, _ := characterOf(t, s, 1); tr.Heading != physics.QuarterTurn {
+		t.Fatalf("after walking east the Character faces %d, want east (%d)", tr.Heading, physics.QuarterTurn)
+	}
+	stepOf(t, s, 1, KeyBack, physics.QuarterTurn) // back while looking east: west, the long way round from east
+	if tr, _ := characterOf(t, s, 1); tr.Heading != physics.QuarterTurn+physics.Degrees(24) && tr.Heading != physics.QuarterTurn-physics.Degrees(24) {
+		t.Fatalf("one tick into a half turn the Character faces %d, want 24° from east", tr.Heading)
+	}
+	for range 3 {
+		stepOf(t, s, 1, 0, 0) // letting go keeps where it faces
+	}
+	before, _ := characterOf(t, s, 1)
+	stepOf(t, s, 1, 0, 0)
+	if after, _ := characterOf(t, s, 1); after.Heading != before.Heading {
+		t.Fatal("a Character turned while asking for nothing")
+	}
+}
+
+func TestCharactersKnowWhenTheyStandOnSomething(t *testing.T) {
+	s := joined(1)
+	mover := func() Mover {
+		return s.movers.rows[s.slots[s.players[1].slot()].rows[moverKind]]
+	}
+	if !mover().Grounded {
+		t.Fatal("a Character standing on the floor is not grounded")
+	}
+	tr := component(s, &s.transforms, transformKind, s.players[1])
+	tr.Pos.Z = physics.FromInt(2) // lifted 2 m up
+	Tick(testContent, s, nil)
+	if mover().Grounded {
+		t.Fatal("a Character falling through the air is grounded")
+	}
+	run(s, 30) // a 2 m fall takes about 19 ticks
+	if !mover().Grounded || posOf(t, s, 1).Z != 0 {
+		t.Fatalf("after falling: grounded %v at z = %d, want on the floor", mover().Grounded, posOf(t, s, 1).Z)
+	}
+}
+
+func TestCharactersStandOnTheFloor(t *testing.T) {
+	s := run(joined(1), 100)
+	tr, _ := characterOf(t, s, 1)
+	if tr.Pos.Z != 0 {
+		t.Fatalf("after 100 ticks of gravity the Character is at z = %d, want on the floor", tr.Pos.Z)
+	}
+	if v := s.bodies.rows[s.slots[s.players[1].slot()].rows[bodyKind]].Vel; v != (physics.Vec3{}) {
+		t.Fatalf("a Character standing still moves at %v", v)
+	}
+}
+
+func TestCharactersBlockEachOther(t *testing.T) {
+	// Player 1 spawns in cell 0,0 at (-3, 1.5) and player 2 in cell 0,1 at
+	// (0, 1.5): they walk into each other along the top row.
+	s := NewState(testContent)
+	Tick(testContent, s, []Input{
+		{Kind: Join, Player: 1}, {Kind: Join, Player: 2},
+		{Kind: Hold, Player: 1, Keys: KeyRight}, {Kind: Hold, Player: 2, Keys: KeyLeft},
+	})
+	for range 60 {
+		Tick(testContent, s, nil)
+		if posOf(t, s, 1).X >= posOf(t, s, 2).X {
+			t.Fatal("one Character walked through the other")
+		}
+	}
+	gap := posOf(t, s, 2).X - posOf(t, s, 1).X
+	if want := 2*characterShape.Radius - physicsConfig.Slop; gap < want {
+		t.Fatalf("their centres are %d apart, want at least %d: they overlap", gap, want)
+	}
+}
+
+func TestTheChairBlocksCharacters(t *testing.T) {
+	// One row of three 3 m cells: the Character spawns in the west one, the
+	// chair stands in the east one, and the Character walks east into it.
+	c := builtinContent(mustLevel([]string{"###"}, 3000))
+	chair := c.Prefab(gardenChairPrefab).Collider.Shape.Bounds().Offset(c.Placed[0].Pos)
+	s := joinedOn(c, 1)
+	Tick(c, s, []Input{{Kind: Hold, Player: 1, Keys: KeyRight}})
+	for range 150 { // 6 m at 0.0667 m per tick takes 90 ticks
+		Tick(c, s, nil)
+	}
+	x := posOf(t, s, 1).X
+	want := chair.Min.X - characterShape.Radius // touching the chair's west side
+	if x > want+physicsConfig.Slop || x < want-physicsConfig.Slop {
+		t.Fatalf("stopped at x = %d, want against the chair at %d (within the 1 cm slop)", x, want)
+	}
+}
+
+func TestTheWorldEdgeBringsCharactersBack(t *testing.T) {
+	s := joined(1)
+	id := s.players[1]
+	tr := component(s, &s.transforms, transformKind, id)
+	tr.Pos = physics.Vec3{X: physics.FromInt(100)} // far outside the map
+	Tick(testContent, s, nil)
+	want := testLevel.centres[int(id.slot())%len(testLevel.centres)]
+	if got := posOf(t, s, 1); got != want {
+		t.Fatalf("a Character outside the map is at %v, want back at the spawn %v", got, want)
+	}
+}
+
+func TestTheWorldEdgeRemovesWhatNobodyDrives(t *testing.T) {
+	s := NewState(testContent) // only the chair
+	tr := &s.transforms.rows[0]
+	tr.Pos.Z = physics.FromInt(-20) // fell far below the floor
+	Tick(testContent, s, nil)
+	if s.Entities() != 0 {
+		t.Fatalf("got %d entities, want the fallen chair removed", s.Entities())
 	}
 }
 
 // ----------------------------------------------------------------- the Z level
 // The expected numbers below are read off the Z, in mm, and written out by
 // hand: they are not taken from wallsOfCell, so they test it.
-// The chair starts at the centre of cell 0,0: (-3000, +1500).
+// The Character starts at the centre of cell 0,0: (-3000, +1500).
 
 func TestTheZHasTenWalls(t *testing.T) {
 	// Cell 0,0: north, south, west. Cell 0,1: north, east. Cell 1,1: south,
@@ -255,135 +510,145 @@ func TestTheZHasTenWalls(t *testing.T) {
 }
 
 func TestEachArrowStopsAtItsWall(t *testing.T) {
-	fp := chairFootprint
+	b := characterBox
 	cases := []struct {
-		name         string
-		keys         Keys
-		wantX, wantY Fixed
+		name string
+		keys Keys
+		want physics.Vec3
 	}{
 		// East: across cell 0,1 to its east side (x = 1.5 m).
-		{"east", KeyRight, FromMM(1500) - fp.MaxX, FromMM(1500)},
+		{"east", KeyRight, physics.Vec3{X: physics.FromMM(1500) - b.Max.X, Y: physics.FromMM(1500)}},
 		// West: the west side of cell 0,0 (x = -4.5 m).
-		{"west", KeyLeft, FromMM(-4500) - fp.MinX, FromMM(1500)},
+		{"west", KeyLeft, physics.Vec3{X: physics.FromMM(-4500) - b.Min.X, Y: physics.FromMM(1500)}},
 		// North: the north edge of the map (y = 3 m).
-		{"north", KeyUp, FromMM(-3000), FromMM(3000) - fp.MaxY},
+		{"north", KeyForward, physics.Vec3{X: physics.FromMM(-3000), Y: physics.FromMM(3000) - b.Max.Y}},
 		// South: the step under cell 0,0 (y = 0), where cell 1,0 is empty.
-		{"south", KeyDown, FromMM(-3000), FromMM(0) - fp.MinY},
+		{"south", KeyBack, physics.Vec3{X: physics.FromMM(-3000), Y: physics.FromMM(0) - b.Min.Y}},
 	}
 	for _, tc := range cases {
-		c := holding(joined(1), 1, tc.keys, 200).Chairs[0]
-		if c.X != tc.wantX || c.Y != tc.wantY {
-			t.Errorf("%s: stopped at (%d, %d), want (%d, %d)", tc.name, c.X, c.Y, tc.wantX, tc.wantY)
+		s := holding(joined(1), 1, tc.keys, 200)
+		if got := posOf(t, s, 1); got != tc.want {
+			t.Errorf("%s: stopped at %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
 
 func TestDiagonalSlidesAcrossTheJointIntoTheCorner(t *testing.T) {
-	// North-east from cell 0,0: the chair hits the north wall, then slides
-	// along it, across the joint between the north walls of cells 0,0 and
-	// 0,1, into the north-east corner of cell 0,1.
-	c := holding(joined(1), 1, KeyUp|KeyRight, 300).Chairs[0]
-	wantX := FromMM(1500) - chairFootprint.MaxX
-	wantY := FromMM(3000) - chairFootprint.MaxY
-	if c.X != wantX || c.Y != wantY {
-		t.Fatalf("stopped at (%d, %d), want the corner (%d, %d)", c.X, c.Y, wantX, wantY)
+	// North-east from cell 0,0: the Character hits the north wall, then
+	// slides along it, across the joint between the north walls of cells 0,0
+	// and 0,1, into the north-east corner of cell 0,1.
+	s := holding(joined(1), 1, KeyForward|KeyRight, 300)
+	want := physics.Vec3{X: physics.FromMM(1500) - characterBox.Max.X, Y: physics.FromMM(3000) - characterBox.Max.Y}
+	if got := posOf(t, s, 1); got != want {
+		t.Fatalf("stopped at %v, want the corner %v", got, want)
 	}
 }
 
-func TestChairCanTravelTheWholeZ(t *testing.T) {
+func TestCharacterCanTravelTheWholeZ(t *testing.T) {
 	// East along the top row, south through the middle column (it fits: the
-	// opening is 3 m and the chair 0.58 m), then east along the bottom row
+	// opening is 3 m and the Character 0.5 m), then east along the bottom row
 	// into the last cell.
 	s := holding(joined(1), 1, KeyRight, 200)
-	s = holding(s, 1, KeyDown, 200)
-	s = holding(s, 1, KeyRight, 200)
-	c := s.Chairs[0]
-	wantX := FromMM(4500) - chairFootprint.MaxX  // east side of cell 1,2
-	wantY := FromMM(-3000) - chairFootprint.MinY // south edge of the map
-	if c.X != wantX || c.Y != wantY {
-		t.Fatalf("ended at (%d, %d), want the south-east corner of cell 1,2 (%d, %d)", c.X, c.Y, wantX, wantY)
+	holding(s, 1, KeyBack, 200)
+	holding(s, 1, KeyRight, 200)
+	want := physics.Vec3{
+		X: physics.FromMM(4500) - characterBox.Max.X,  // east side of cell 1,2
+		Y: physics.FromMM(-3000) - characterBox.Min.Y, // south edge of the map
+	}
+	if got := posOf(t, s, 1); got != want {
+		t.Fatalf("ended at %v, want the south-east corner of cell 1,2 %v", got, want)
 	}
 }
 
-// ----------------------------------------------------------------- tunnelling
-// Steps far longer than the chair plus a wall: the old "move, then check"
-// version let these land on the other side. The sweep must stop them.
-
-// thinWall is a 5 cm wall standing 1 m east of the origin, 2 m long.
-var thinWall = rectMM(1000, 1050, -1000, 1000)
-
-func TestFastStepCannotTunnelThroughAWall(t *testing.T) {
-	fp := chairFootprint
-	cases := []struct {
-		name         string
-		stepX, stepY Fixed
-		wantX, wantY Fixed
-		wall         Rect
-	}{
-		// 5 m east in one step: stops at the wall's west side.
-		{"east", FromMM(5000), 0, FromMM(1000) - fp.MaxX, 0, thinWall},
-		// 5 m west, with the wall mirrored to the west.
-		{"west", FromMM(-5000), 0, FromMM(-1000) - fp.MinX, 0, rectMM(-1050, -1000, -1000, 1000)},
-		// 5 m north, with the wall turned to lie east-west.
-		{"north", 0, FromMM(5000), 0, FromMM(1000) - fp.MaxY, rectMM(-1000, 1000, 1000, 1050)},
-	}
-	for _, tc := range cases {
-		x, y := moveAndCollide(0, 0, fp, tc.stepX, tc.stepY, []Rect{tc.wall})
-		if x != tc.wantX || y != tc.wantY {
-			t.Errorf("%s: ended at (%d, %d), want (%d, %d) against the wall", tc.name, x, y, tc.wantX, tc.wantY)
-		}
-	}
-}
-
-func TestSweepStopsAtTheNearestWall(t *testing.T) {
-	far := rectMM(3000, 3050, -1000, 1000)
-	x, _ := moveAndCollide(0, 0, chairFootprint, FromMM(10000), 0, []Rect{far, thinWall}) // far one listed first
-	if want := FromMM(1000) - chairFootprint.MaxX; x != want {
-		t.Fatalf("stopped at %d, want %d (the nearer wall)", x, want)
-	}
-}
-
-func TestWallBesideThePathDoesNotStop(t *testing.T) {
-	beside := rectMM(1000, 1050, 400, 2000) // starts just north of the chair's back edge (363 mm)
-	x, _ := moveAndCollide(0, 0, chairFootprint, FromMM(5000), 0, []Rect{beside})
-	if x != FromMM(5000) {
-		t.Fatalf("stopped at %d, but the wall is beside the path", x)
-	}
-}
-
-func TestWallBehindDoesNotStop(t *testing.T) {
-	x, _ := moveAndCollide(0, 0, chairFootprint, FromMM(-5000), 0, []Rect{thinWall})
-	if x != FromMM(-5000) {
-		t.Fatalf("stopped at %d, but the wall is behind", x)
-	}
-}
+// ----------------------------------------------------------------- the Level as physics' static world
 
 func TestFastStepInTheZStopsAtTheStep(t *testing.T) {
-	// From cell 0,0, 10 m south in one step: the step wall under the cell is
-	// 1.26 m away and 5 cm thick. A "move, then check" version would jump it.
-	spawn := testLevel.spawns[0]
-	_, y := moveAndCollide(spawn.X, spawn.Y, chairFootprint, 0, FromMM(-10000), allWalls(testLevel))
-	if want := FromMM(0) - chairFootprint.MinY; y != want {
-		t.Fatalf("ended at y = %d, want %d against the step", y, want)
+	// From cell 0,0, 10 m south in one step (the speed cap makes it 1.33 m):
+	// the step wall under the cell is 1.25 m away and 5 cm thick. A "move,
+	// then check" version would jump it.
+	bodies := []physics.Body{{
+		Kind:    physics.Dynamic,
+		Pos:     testLevel.centres[0],
+		Vel:     physics.Vec3{Y: physics.FromMM(-10000)},
+		Shape:   characterShape,
+		InvMass: physics.One,
+		Solid:   true,
+	}}
+	var space physics.Space
+	space.Step(bodies, testLevel, physicsConfig, nil)
+	if want := physics.FromMM(0) - characterBox.Min.Y; bodies[0].Pos.Y != want {
+		t.Fatalf("ended at y = %d, want %d against the step", bodies[0].Pos.Y, want)
 	}
 }
 
-func TestTouchingIsNotOverlapping(t *testing.T) {
-	a := Rect{MinX: 0, MaxX: One, MinY: 0, MaxY: One}
-	b := Rect{MinX: One, MaxX: 2 * One, MinY: 0, MaxY: One} // shares a's east edge
-	if overlaps(a, b) {
-		t.Fatal("rectangles that only touch count as overlapping")
+func TestTheFloorIsWhereTheCellsAre(t *testing.T) {
+	cases := []struct {
+		name   string
+		x, y   int64 // mm
+		ground bool
+	}{
+		{"cell 0,0", -3000, 1500, true},
+		{"cell 1,0, empty", -3000, -1500, false},
+		{"cell 1,2", 3000, -1500, true},
+		{"west of the grid", -5000, 1500, false},
+		{"north of the grid", -3000, 3500, false},
+	}
+	for _, tc := range cases {
+		h, ok := testLevel.GroundAt(physics.FromMM(tc.x), physics.FromMM(tc.y))
+		if ok != tc.ground || h != 0 {
+			t.Errorf("%s: ground %v at %d, want %v at 0", tc.name, ok, h, tc.ground)
+		}
 	}
 }
 
-func TestOverlapsIsSymmetric(t *testing.T) {
-	rects := append(allWalls(testLevel), chairFootprint, chairFootprint.At(FromMM(1300), 0), Rect{})
-	for _, a := range rects {
-		for _, b := range rects {
-			if overlaps(a, b) != overlaps(b, a) {
-				t.Fatalf("overlaps(%+v, %+v) != overlaps(%+v, %+v)", a, b, b, a)
+// SolidsNear may hand over walls that don't touch the area (taking whole
+// cells is cheap), but it must never leave out one that does: that wall would
+// become a hole. Checked against every wall, for many random areas.
+func TestSolidsNearNeverMissesAWall(t *testing.T) {
+	lv := mustLevel([]string{
+		"#.##.#",
+		"##..##",
+		".####.",
+		"#.#..#",
+	}, 5000) // 30 x 20 m: x = -15..15 m, y = -10..10 m
+	all := allWalls(lv)
+	seed := uint32(7)
+	random := func(n int64) int64 { // 0..n-1, the same sequence every run
+		seed = seed*1664525 + 1013904223
+		return int64(seed>>8) % n
+	}
+	for i := 0; i < 5000; i++ {
+		// Up to 7 m wide and deep, anywhere over the grid and a bit beyond it.
+		x := physics.FromMM(random(40000) - 20000)
+		y := physics.FromMM(random(30000) - 15000)
+		area := physics.Box{
+			Min: physics.Vec3{X: x, Y: y},
+			Max: physics.Vec3{X: x + physics.FromMM(random(7000)), Y: y + physics.FromMM(random(7000)), Z: physics.FromMM(1000)},
+		}
+		near := lv.SolidsNear(area, nil)
+		for _, w := range all {
+			if area.Overlaps(w) && !slices.Contains(near, w) {
+				t.Fatalf("area %+v overlaps wall %+v, but SolidsNear left it out", area, w)
 			}
 		}
+	}
+}
+
+func TestCharacterCrossesAKilometre(t *testing.T) {
+	// One row of 200 floor cells: a corridor 1 km long and 5 m wide. The
+	// Character starts in the westmost cell and holds east to the far end,
+	// passing the walls of 200 different cells on the way (the broadphase
+	// must keep up).
+	c := builtinContent(mustLevel([]string{strings.Repeat("#", 200)}, 5000))
+	c.Placed = nil // no garden chair in the way at the far end
+	s := NewState(c)
+	Tick(c, s, []Input{{Kind: Join, Player: 1}, {Kind: Hold, Player: 1, Keys: KeyRight}})
+	for range 16000 { // ~1 km at 0.0667 m per tick takes about 15 000 ticks
+		Tick(c, s, nil)
+	}
+	want := physics.FromMM(500_000) - characterBox.Max.X // the east end wall, at x = +500 m
+	if got := posOf(t, s, 1).X; got != want {
+		t.Fatalf("stopped at x = %d, want %d", got, want)
 	}
 }
 
@@ -439,150 +704,79 @@ func TestDefaultLevelIsTheZ(t *testing.T) {
 	}
 }
 
-func TestWithoutCollisionsOnlyTheEdgeStopsChairs(t *testing.T) {
-	// The Z with collisions off: from cell 0,0 the chair goes straight
-	// through the step wall south of it and over the empty cell 1,0, and stops
-	// at the south edge of the grid (y = -3 m). East it crosses the wall of
-	// cell 0,1 and the empty cell 0,2, and stops at the east edge (x = 4.5 m).
-	lv, err := NewLevel(LevelConfig{Rows: []string{"##.", ".##"}, CellMM: 3000, NoCollisions: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lv.Collisions() {
-		t.Fatal("Collisions() says on")
-	}
-	walk := func(keys Keys) Chair {
-		s := Tick(lv, State{}, []Input{{Kind: Join, Player: 1}, {Kind: Hold, Player: 1, Keys: keys}})
-		for range 300 {
-			s = Tick(lv, s, nil)
-		}
-		return s.Chairs[0]
-	}
-	if c, want := walk(KeyDown), FromMM(-3000)-chairFootprint.MinY; c.Y != want {
-		t.Errorf("south: stopped at y = %d, want %d (the edge)", c.Y, want)
-	}
-	if c, want := walk(KeyRight), FromMM(4500)-chairFootprint.MaxX; c.X != want {
-		t.Errorf("east: stopped at x = %d, want %d (the edge)", c.X, want)
-	}
-}
-
 func TestRowZeroIsNorth(t *testing.T) {
 	// A grid with floor only in its top row: the floor must be north of the
 	// origin (positive y), and the empty bottom row south of it.
 	lv := mustLevel([]string{"#", "."}, 5000)
-	if c := lv.spawns[0]; c.Y <= 0 {
+	if c := lv.centres[0]; c.Y <= 0 {
 		t.Fatalf("the top row's centre is at y = %d, want it north of the origin (> 0)", c.Y)
-	}
-}
-
-// wallsNear may hand over walls that don't touch the rectangle (taking whole
-// cells is cheap), but it must never leave out one that does: that wall would
-// become a hole. Checked against every wall, for many random rectangles.
-func TestWallsNearNeverMissesAWall(t *testing.T) {
-	lv := mustLevel([]string{
-		"#.##.#",
-		"##..##",
-		".####.",
-		"#.#..#",
-	}, 5000) // 30 x 20 m: x = -15..15 m, y = -10..10 m
-	all := allWalls(lv)
-	seed := uint32(7)
-	random := func(n int64) int64 { // 0..n-1, the same sequence every run
-		seed = seed*1664525 + 1013904223
-		return int64(seed>>8) % n
-	}
-	for i := 0; i < 5000; i++ {
-		// Up to 7 m wide and deep, anywhere over the grid and a bit beyond it.
-		x := FromMM(random(40000) - 20000)
-		y := FromMM(random(30000) - 15000)
-		r := Rect{MinX: x, MaxX: x + FromMM(random(7000)), MinY: y, MaxY: y + FromMM(random(7000))}
-		near := lv.wallsNear(r, nil)
-		for _, w := range all {
-			if overlaps(r, w) && !slices.Contains(near, w) {
-				t.Fatalf("rectangle %+v overlaps wall %+v, but wallsNear left it out", r, w)
-			}
-		}
-	}
-}
-
-func TestChairCrossesAKilometre(t *testing.T) {
-	// One row of 200 floor cells: a corridor 1 km long and 5 m wide. The chair
-	// starts in the westmost cell and holds east to the far end, passing the
-	// walls of 200 different cells on the way (the broadphase must keep up).
-	lv := mustLevel([]string{strings.Repeat("#", 200)}, 5000)
-	s := Tick(lv, State{}, []Input{{Kind: Join, Player: 1}, {Kind: Hold, Player: 1, Keys: KeyRight}})
-	for range 16000 { // ~1 km at 0.0667 m per tick takes about 15 000 ticks
-		s = Tick(lv, s, nil)
-	}
-	want := FromMM(500_000) - chairFootprint.MaxX // the east end wall, at x = +500 m
-	if got := s.Chairs[0].X; got != want {
-		t.Fatalf("stopped at x = %d, want %d", got, want)
 	}
 }
 
 // ----------------------------------------------------------------- held vs pressed, input buffer
 
 func TestTapIsStampedWithItsTick(t *testing.T) {
-	s := tap(joined(1), 1, KeyUp)
-	if got := s.Chairs[0].LastPress[0]; got != s.Counter {
-		t.Fatalf("KeyUp press stamped at tick %d, want %d", got, s.Counter)
+	s := tap(joined(1), 1, KeyForward)
+	if _, ctl := characterOf(t, s, 1); ctl.LastPress[0] != s.Counter {
+		t.Fatalf("KeyForward press stamped at tick %d, want %d", ctl.LastPress[0], s.Counter)
 	}
 }
 
 func TestHoldingWithoutANewPressStampsNothing(t *testing.T) {
 	s := holding(joined(1), 1, KeyRight, 5)
-	if s.Chairs[0].LastPress != [8]int64{} {
-		t.Fatalf("holding recorded presses: %v", s.Chairs[0].LastPress)
+	if _, ctl := characterOf(t, s, 1); ctl.LastPress != [8]int64{} {
+		t.Fatalf("holding recorded presses: %v", ctl.LastPress)
 	}
 }
 
 func TestBufferedPressIsUsedOnlyOnce(t *testing.T) {
-	s := tap(joined(1), 1, KeyUp)
-	c := s.Chairs[0]
-	if !takePress(&c, KeyUp, s.Counter) {
+	s := tap(joined(1), 1, KeyForward)
+	_, ctl := characterOf(t, s, 1)
+	if !takePress(&ctl, KeyForward, s.Counter) {
 		t.Fatal("a fresh press was not available")
 	}
-	if takePress(&c, KeyUp, s.Counter) {
+	if takePress(&ctl, KeyForward, s.Counter) {
 		t.Fatal("the same press was used twice")
 	}
 }
 
 func TestBufferedPressWaitsBufferTicksThenExpires(t *testing.T) {
-	s := tap(joined(1), 1, KeyUp)
-	s = run(s, BufferTicks-1) // the last tick still inside the window
-	c := s.Chairs[0]
-	if !takePress(&c, KeyUp, s.Counter) {
+	s := tap(joined(1), 1, KeyForward)
+	run(s, BufferTicks-1) // the last tick still inside the window
+	_, ctl := characterOf(t, s, 1)
+	if !takePress(&ctl, KeyForward, s.Counter) {
 		t.Fatalf("press gone after %d ticks, want it kept for %d", BufferTicks-1, BufferTicks)
 	}
 
-	s = run(s, 1) // one more: the window is over
-	c = s.Chairs[0]
-	if takePress(&c, KeyUp, s.Counter) {
+	run(s, 1) // one more: the window is over
+	_, ctl = characterOf(t, s, 1)
+	if takePress(&ctl, KeyForward, s.Counter) {
 		t.Fatalf("press still usable after %d ticks", BufferTicks)
 	}
 }
 
 func TestTakePressOnlyTakesTheAskedKey(t *testing.T) {
-	s := tap(joined(1), 1, KeyUp|KeyRight)
-	c := s.Chairs[0]
-	if !takePress(&c, KeyRight, s.Counter) || !takePress(&c, KeyUp, s.Counter) {
+	s := tap(joined(1), 1, KeyForward|KeyRight)
+	_, ctl := characterOf(t, s, 1)
+	if !takePress(&ctl, KeyRight, s.Counter) || !takePress(&ctl, KeyForward, s.Counter) {
 		t.Fatal("two keys pressed together should both be available")
 	}
 }
 
 // ----------------------------------------------------------------- random walk
 
-// onTheFloor reports whether r lies entirely on lv's floor: inside the grid,
-// and overlapping no empty cell.
-func onTheFloor(lv *Level, r Rect) bool {
+// onTheFloor reports whether box b lies entirely on lv's floor: inside the
+// grid, and over no empty cell.
+func onTheFloor(lv *Level, b physics.Box) bool {
 	west, _, _, north := lv.cellBoundsMM(0, 0)
 	_, east, south, _ := lv.cellBoundsMM(lv.depth-1, lv.width-1)
-	if r.MinX < FromMM(west) || r.MaxX > FromMM(east) || r.MinY < FromMM(south) || r.MaxY > FromMM(north) {
+	if b.Min.X < physics.FromMM(west) || b.Max.X > physics.FromMM(east) || b.Min.Y < physics.FromMM(south) || b.Max.Y > physics.FromMM(north) {
 		return false
 	}
 	for row := range lv.depth {
 		for col := range lv.width {
-			if !lv.isFloor(row, col) && overlaps(r, rectMM(lv.cellBoundsMM(row, col))) {
+			minX, maxX, minY, maxY := lv.cellBoundsMM(row, col)
+			if !lv.isFloor(row, col) && b.Overlaps(physics.BoxMM(minX, maxX, minY, maxY, -1000, 10_000)) {
 				return false
 			}
 		}
@@ -591,9 +785,9 @@ func onTheFloor(lv *Level, r Rect) bool {
 }
 
 // A long random walk: the held arrows change every 7 ticks for 20 000 ticks,
-// and after every tick the chair must be outside every wall and on the floor
-// of the Z. "Random" from a fixed seed, so the test does the same thing every
-// run. This is the test that catches mistakes at the Z's inside corners.
+// and after every tick the Character must be outside every wall and on the
+// floor of the Z. "Random" from a fixed seed, so the test does the same thing
+// every run. This is the test that catches mistakes at the Z's inside corners.
 func TestRandomWalkStaysInsideTheZ(t *testing.T) {
 	walls := allWalls(testLevel)
 	s := joined(1)
@@ -601,20 +795,19 @@ func TestRandomWalkStaysInsideTheZ(t *testing.T) {
 	for i := 0; i < 20000; i++ {
 		var in []Input
 		if i%7 == 0 {
-			seed = seed*1664525 + 1013904223 // a classic pseudo-random step; uint32 wraps around
+			seed = seed*1664525 + 1013904223                              // a classic pseudo-random step; uint32 wraps around
 			in = []Input{{Kind: Hold, Player: 1, Keys: Keys(seed >> 28)}} // top 4 bits: any mix of arrows
 		}
-		s = Tick(testLevel, s, in)
+		Tick(testContent, s, in)
 
-		c := s.Chairs[0]
-		body := chairFootprint.At(c.X, c.Y)
+		body := characterBox.Offset(posOf(t, s, 1))
 		for _, w := range walls {
-			if overlaps(body, w) {
-				t.Fatalf("tick %d: chair at (%d, %d) is inside a wall", i, c.X, c.Y)
+			if body.Overlaps(w) {
+				t.Fatalf("tick %d: Character at %v is inside a wall", i, body.Min)
 			}
 		}
 		if !onTheFloor(testLevel, body) {
-			t.Fatalf("tick %d: chair at (%d, %d) left the floor", i, c.X, c.Y)
+			t.Fatalf("tick %d: Character at %v left the floor", i, body.Min)
 		}
 	}
 }

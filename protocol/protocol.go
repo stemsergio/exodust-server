@@ -1,0 +1,119 @@
+// Package protocol is the language the game server and its clients speak over
+// the WebSocket. Its clients are the browser game (exodustWeb's
+// wwwroot/game/net.js and snapshot.js) and the load bot (../cmd/loadbot), and
+// all of them are written from this one description: change it, its other
+// readers and Version together.
+//
+// It imports nothing from the project, so that any client can use it.
+// Package history: plan step 9 (2026-12-05) moved it here from
+// cmd/server/protocol.go, so the load bot reads snapshots with the same code
+// the server writes them with (Sergio's choice that day, on Claude's options).
+//
+// Versions: 2 (plan step 3) brought entities; 3 (step 5), keys relative to
+// where you look; 4 (step 9), binary snapshots that carry only what changed
+// near your Character.
+//
+// Every message carries the version: JSON ones as "v", binary ones in their
+// second byte. A page from before an update speaks an older one: the server
+// closes it with CloseOldVersion, and the page asks the player to reload.
+//
+// Client -> server, as text:
+//
+//	first message  the token from exodustWeb (a JWT signed with the key both
+//	               share, issued by TokenIssuer for TokenAudience)
+//	then           Input, as JSON:
+//	               {"v":4,"type":"input","seq":17,"forward":true,"back":false,
+//	                "left":false,"right":true,"yaw":1073741824}
+//	               every time the held keys change, and while the camera turns
+//	               (at most once per tick). forward, back, left and right are
+//	               W, S, A and D, relative to "yaw": where the player looks, a
+//	               compass heading where a full turn is 2^32
+//	               (../COORDINATES.md). A missing field means false, or north.
+//	               "seq" numbers the inputs of a connection 1, 2, 3…; an input
+//	               whose seq is not above the last one is dropped (0: not
+//	               numbered, as when typed by hand in the page's console).
+//	               Anything else is ignored: input is a request, never a decision.
+//
+// Server -> client:
+//
+//	Welcome, as JSON text, once, after the token is accepted:
+//	  {"v":4,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
+//	   "map":{"name":"Arena","cellMm":5000,"floor":["##.",".##"]},
+//	   "prefabs":[{"id":1,"name":"character","model":"keshin-chibi"},
+//	              {"id":2,"name":"garden-chair","model":"garden-chair"}]}
+//	  "you" is your player number: the entity whose player is "you" is yours.
+//	  "snapshotRate" is how many snapshots come per second. "map" is the grid
+//	  being played, for drawing (row 0 is the north edge; "#" floor, "."
+//	  empty); "prefabs" says which model draws each prefab
+//	  (wwwroot/game/assets/<model>.glb; "" for a prefab nobody sees).
+//	Snapshot, binary, snapshotRate times per second (snapshot.go): what
+//	  changed near your Character since the snapshot before. A keyframe (the
+//	  first one, or after one had to be dropped) carries everything near it.
+//
+// Closing codes (the WebSocket close frame), besides the standard ones; 4000
+// to 4999 are free for each application to define:
+//
+//	4000  CloseReplaced: the same account opened the game in another tab, and
+//	      only one tab per player may play. Don't reconnect.
+//	4001  CloseMapChanged: the realm switched to another map (or a new version
+//	      of it, or of a prefab it uses). The new one is already running:
+//	      reconnect.
+//	4002  CloseFull: the instance has no room. Don't reconnect at once.
+//	4003  CloseOldVersion: the client speaks another protocol version. Reload.
+package protocol
+
+// Version is the version of the messages, sent in every one of them.
+const Version = 4
+
+// Closing codes.
+const (
+	CloseReplaced   = 4000
+	CloseMapChanged = 4001
+	CloseFull       = 4002
+	CloseOldVersion = 4003
+)
+
+// The token every connection starts with: a JWT, HS256, from TokenIssuer
+// (exodustWeb's GameController.Token) to TokenAudience (the game server).
+const (
+	TokenIssuer   = "exodust-web"
+	TokenAudience = "exodust-game"
+)
+
+// Input is what a client sends when its held keys or its yaw change.
+type Input struct {
+	V       int    `json:"v"`
+	Type    string `json:"type"` // "input"
+	Seq     uint64 `json:"seq"`
+	Forward bool   `json:"forward"`
+	Back    bool   `json:"back"`
+	Left    bool   `json:"left"`
+	Right   bool   `json:"right"`
+	Yaw     uint32 `json:"yaw"`
+}
+
+// Welcome is the first message a client receives.
+type Welcome struct {
+	V            int      `json:"v"`
+	Type         string   `json:"type"` // "welcome"
+	You          uint32   `json:"you"`
+	TickRate     int      `json:"tickRate"`
+	SnapshotRate int      `json:"snapshotRate"`
+	Map          Map      `json:"map"`
+	Prefabs      []Prefab `json:"prefabs"`
+}
+
+// Map is the map being played, for drawing: the same grid the server
+// collides against, so what you see is what stops you.
+type Map struct {
+	Name   string   `json:"name"`
+	CellMM int64    `json:"cellMm"`
+	Floor  []string `json:"floor"`
+}
+
+// Prefab tells a client how to draw one prefab.
+type Prefab struct {
+	ID    uint16 `json:"id"`
+	Name  string `json:"name"`
+	Model string `json:"model"`
+}

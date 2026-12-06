@@ -10,6 +10,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"exodust/server/protocol"
 	"exodust/server/sim"
 )
 
@@ -18,14 +19,18 @@ type client struct {
 	conn   *websocket.Conn // the connection; closing it from any goroutine is safe
 	userID string          // the account, from the token
 	player sim.PlayerID    // the account's number: set by accounts.connect before the tab enters an instance, never changed after
-	send   chan string     // messages for this tab; only its instance's loop sends into it and closes it
+	send   chan outbound   // messages for this tab; only its instance's loop sends into it and closes it
+	tab    uint64          // this connection's number, server-wide: a newer tab has a higher one
+	view   tabView         // what this tab was told, for the next snapshot's deltas (interest.go); only its instance's loop touches it
 
-	// keys are the arrows this tab holds (a sim.Keys), written by this tab's
-	// reader goroutine and read by its instance's loop on every tick. Atomic,
-	// so both can touch it at the same time safely. A held arrow is a state,
-	// not an event: the loop only ever needs its latest value, so there is no
+	// keys are the movement keys this tab holds (a sim.Keys), and yaw where
+	// it looks (a physics.Angle), written by this tab's reader goroutine and
+	// read by its instance's loop on every tick. Atomic, so both can touch
+	// them at the same time safely. Held keys and a yaw are states, not
+	// events: the loop only ever needs their latest values, so there is no
 	// queue to fill up, and a message that arrives twice changes nothing.
 	keys atomic.Uint32
+	yaw  atomic.Uint32
 
 	// pressed is the "latch": every key that went down (was up, now down)
 	// since the last tick, even if it was already released. The reader only
@@ -34,6 +39,16 @@ type client struct {
 	// between two ticks) would be lost: being fast must never cost you the input.
 	pressed atomic.Uint32
 }
+
+// outbound is one message for a tab: JSON text (the welcome) or binary (a
+// snapshot).
+type outbound struct {
+	data   []byte
+	binary bool
+}
+
+// nextTab numbers connections, 1, 2, 3…, server-wide.
+var nextTab atomic.Uint64
 
 // server holds what every connection needs.
 type server struct {
@@ -67,7 +82,7 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c := &client{conn: conn, userID: userID, send: make(chan string, 16)}
+	c := &client{conn: conn, userID: userID, send: make(chan outbound, 16), tab: nextTab.Add(1)}
 
 	// 2. One tab per player, server-wide: this tab becomes the account's tab,
 	//    and the one it replaces is disconnected, whatever instance it is in.
@@ -88,28 +103,45 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// 4. Writer goroutine: instance -> browser. It ends when the instance
 	//    closes c.send (this tab left, or the instance ended).
 	go func() {
-		for line := range c.send {
-			if err := conn.Write(r.Context(), websocket.MessageText, []byte(line)); err != nil {
+		for msg := range c.send {
+			kind := websocket.MessageText
+			if msg.binary {
+				kind = websocket.MessageBinary
+			}
+			if err := conn.Write(r.Context(), kind, msg.data); err != nil {
 				return
 			}
 		}
 	}()
 
-	// 5. Reader (this goroutine): browser -> the arrows this tab holds. It
-	//    ends when the connection does: the browser closed it, or the instance
-	//    or a newer tab did.
-	var before uint32 // keys in this tab's previous message; only this goroutine uses it
+	// 5. Reader (this goroutine): browser -> the keys this tab holds and where
+	//    it looks. It ends when the connection does: the browser closed it, or
+	//    the instance or a newer tab did.
+	var before uint32  // keys in this tab's previous message; only this goroutine uses it
+	var lastSeq uint64 // the highest input number seen on this connection
 	for {
 		_, data, err := conn.Read(r.Context())
 		if err != nil {
 			return
 		}
-		var msg inputMsg
+		var msg protocol.Input
 		if err := json.Unmarshal(data, &msg); err != nil || msg.Type != "input" {
 			log.Printf("account %s: ignored message %q", userID, data)
 			continue
 		}
-		k := uint32(msg.keys())
+		if msg.V != protocol.Version {
+			// A page from before an update: it must reload to speak our version.
+			conn.Close(closeOldVersion, "the game was updated: reload the page")
+			return
+		}
+		if msg.Seq != 0 {
+			if msg.Seq <= lastSeq {
+				continue // an old or repeated input: a newer one already counted
+			}
+			lastSeq = msg.Seq
+		}
+		c.yaw.Store(msg.Yaw) // where it looks now
+		k := uint32(keysOf(msg))
 		c.keys.Store(k) // what is held now
 		// A press is a key that is down now and was up before: k AND NOT before
 		// (&^ in Go). Holding right and then adding up marks only up as pressed.

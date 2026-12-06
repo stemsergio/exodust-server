@@ -2,18 +2,48 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
+
+	"exodust/server/physics"
+	"exodust/server/sim"
 )
 
 const testKey = "test-key"
 
-// arenaJSON is a world map as exodustWeb sends it. "objects" is a field this
-// server doesn't know yet: it must be skipped.
+// The two prefabs exodustWeb seeds (Data/DbInitializer.cs), as its answer
+// carries them: the same ones the server has built in.
+const (
+	characterJSON = `{"name":"character","revision":1,"document":{"schemaVersion":1,
+		"body":{"mode":"dynamic","mass":60,"gravity":true},
+		"collider":{"shape":"capsule","radius":0.251,"height":0.522,"layer":"character",
+		            "collidesWith":["character","npc","prop","projectile","zone"],
+		            "friction":0,"restitution":0,"active":true,"zone":false},
+		"control":{},
+		"visual":{"model":"keshin-chibi","visible":true},
+		"mover":{"speed":2,"acceleration":15,"deceleration":20,"airControl":0.3,"turnRate":720}}}`
+	gardenChairJSON = `{"name":"garden-chair","revision":4,"document":{"schemaVersion":1,
+		"body":{"mode":"static","gravity":false},
+		"collider":{"shape":"box","west":-0.288,"east":0.288,"south":-0.24,"north":0.363,"bottom":0,"top":0.992,
+		            "layer":"prop","collidesWith":["character","npc","prop","projectile"],
+		            "friction":0.5,"restitution":0,"active":true,"zone":false},
+		"visual":{"model":"garden-chair","visible":true}}}`
+)
+
+// arenaJSON is a world map as exodustWeb sends it: the Z with 5 m cells
+// (x = -7.5..7.5 m, y = -5..5 m), one spawn point in cell 0,0 facing east, and
+// an invisible garden chair in cell 1,2. "objects" and "lights" are fields
+// this server doesn't know: they must be skipped.
 const arenaJSON = `{"id":7,"name":"Arena","revision":3,
-	"document":{"schemaVersion":1,"cellSizeMm":5000,"width":3,"depth":2,"floor":["##.",".##"],
-	            "maxPlayers":12,"collisions":false,"objects":[]}}`
+	"document":{"schemaVersion":2,"cellSizeMm":5000,"width":3,"depth":2,"floor":["##.",".##"],"maxPlayers":12,
+	            "spawns":[{"x":-5,"y":2.5,"heading":90}],
+	            "entities":[{"prefab":"garden-chair","x":5,"y":-2.5,"z":0,"heading":180,"overrides":{"visible":false},"lights":[]}],
+	            "objects":[]},
+	"prefabs":[` + characterJSON + `,` + gardenChairJSON + `]}`
 
 // fakeExodustWeb starts a local HTTP server that answers like exodustWeb's
 // InternalMapsController for realm 1: it checks the key and, when etag is
@@ -43,20 +73,54 @@ func fakeExodustWeb(t *testing.T, status int, etag, body string) *httptest.Serve
 	return srv
 }
 
+// mapJSON is a world map with the given document fields after the version
+// and the cell size, carrying the players' prefab.
+func mapJSON(fields string) string {
+	return `{"id":1,"name":"X","revision":1,"document":{"schemaVersion":2,"cellSizeMm":5000,` + fields + `},
+		"prefabs":[` + characterJSON + `]}`
+}
+
 func TestFetchTheWorldMap(t *testing.T) {
 	srv := fakeExodustWeb(t, http.StatusOK, `"v3"`, arenaJSON)
 	m, unchanged, err := newMapSource(srv.URL+"/", testKey, 1).fetch("") // the trailing slash must not matter
 	if err != nil || unchanged {
 		t.Fatalf("got unchanged = %v, err = %v", unchanged, err)
 	}
-	if m.id != 7 || m.name != "Arena" || m.revision != 3 || m.etag != `"v3"` {
-		t.Fatalf("got id %d, name %q, revision %d, etag %s", m.id, m.name, m.revision, m.etag)
+	if m.id != 7 || m.name != "Arena" || m.revision != 3 || m.etag != `"v3"` || m.maxPlayers != 12 {
+		t.Fatalf("got id %d, name %q, revision %d, etag %s, %d players", m.id, m.name, m.revision, m.etag, m.maxPlayers)
 	}
-	if m.maxPlayers != 12 || m.level.Collisions() {
-		t.Fatalf("got %d players and collisions %v, want 12 and false", m.maxPlayers, m.level.Collisions())
+	if want := []string{"character@1", "garden-chair@4"}; !reflect.DeepEqual(m.prefabs, want) {
+		t.Fatalf("got prefab versions %v, want %v", m.prefabs, want)
 	}
-	if rows := m.level.Rows(); len(rows) != 2 || rows[0] != "##." || m.level.CellMM() != 5000 {
-		t.Fatalf("got rows %v with %d mm cells", rows, m.level.CellMM())
+	c := m.content
+	if rows := c.Level.Rows(); len(rows) != 2 || rows[0] != "##." || c.Level.CellMM() != 5000 {
+		t.Fatalf("got rows %v with %d mm cells", rows, c.Level.CellMM())
+	}
+	wantSpawn := sim.Spawn{Pos: physics.Vec3{X: physics.FromMM(-5000), Y: physics.FromMM(2500)}, Heading: physics.QuarterTurn}
+	if len(c.Spawns) != 1 || c.Spawns[0] != wantSpawn {
+		t.Fatalf("got spawn points %+v, want only %+v", c.Spawns, wantSpawn)
+	}
+	wantChair := sim.Placement{
+		Prefab:  2, // garden-chair, after character
+		Pos:     physics.Vec3{X: physics.FromMM(5000), Y: physics.FromMM(-2500)},
+		Heading: physics.HalfTurn,
+		Visible: sim.Off,
+	}
+	if len(c.Placed) != 1 || c.Placed[0] != wantChair {
+		t.Fatalf("got placed entities %+v, want only %+v", c.Placed, wantChair)
+	}
+}
+
+func TestTheSeededPrefabsAreTheBuiltInOnes(t *testing.T) {
+	// exodustWeb seeds the prefabs the server has built in. Read from its
+	// JSON, they must give exactly the same prefabs.
+	srv := fakeExodustWeb(t, http.StatusOK, "", arenaJSON)
+	m, _, err := newMapSource(srv.URL, testKey, 1).fetch("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := m.content.Prefabs, sim.DefaultContent().Prefabs; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the seeded prefabs read as\n%+v\nwant the built-in\n%+v", got, want)
 	}
 }
 
@@ -76,22 +140,33 @@ func TestFetchWhenTheRealmHasNoMap(t *testing.T) {
 }
 
 func TestMissingSettingsTakeTheirDefaults(t *testing.T) {
-	// A map saved before maxPlayers and collisions existed.
-	srv := fakeExodustWeb(t, http.StatusOK, "", `{"id":1,"name":"Old","revision":1,
-		"document":{"schemaVersion":1,"cellSizeMm":5000,"width":1,"depth":1,"floor":["#"]}}`)
+	// A map without a player cap (saved before it existed), spawn points or
+	// entities: 100 players, appearing in the middle of the floor cells.
+	srv := fakeExodustWeb(t, http.StatusOK, "", mapJSON(`"width":2,"depth":1,"floor":["##"]`))
 	m, _, err := newMapSource(srv.URL, testKey, 1).fetch("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.maxPlayers != defaultMaxPlayers || !m.level.Collisions() {
-		t.Fatalf("got %d players and collisions %v, want %d and true", m.maxPlayers, m.level.Collisions(), defaultMaxPlayers)
+	if m.maxPlayers != defaultMaxPlayers || len(m.content.Spawns) != 2 || len(m.content.Placed) != 0 {
+		t.Fatalf("got %d players, %d spawn points, %d entities; want %d, 2 and 0",
+			m.maxPlayers, len(m.content.Spawns), len(m.content.Placed), defaultMaxPlayers)
+	}
+}
+
+func TestAMapMayHoldTheMostPlayers(t *testing.T) {
+	srv := fakeExodustWeb(t, http.StatusOK, "", mapJSON(fmt.Sprintf(`"width":1,"depth":1,"floor":["#"],"maxPlayers":%d`,
+		sim.MaxPlayersPerInstance)))
+	m, _, err := newMapSource(srv.URL, testKey, 1).fetch("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.maxPlayers != sim.MaxPlayersPerInstance {
+		t.Fatalf("got %d players, want %d", m.maxPlayers, sim.MaxPlayersPerInstance)
 	}
 }
 
 func TestFetchRefusesBadAnswers(t *testing.T) {
-	doc := func(fields string) string {
-		return `{"name":"X","document":{"schemaVersion":1,"cellSizeMm":5000,` + fields + `}}`
-	}
+	oneCell := `"width":1,"depth":1,"floor":["#"]`
 	cases := []struct {
 		name   string
 		status int
@@ -102,11 +177,26 @@ func TestFetchRefusesBadAnswers(t *testing.T) {
 		{"key not configured", http.StatusServiceUnavailable, "", testKey},
 		{"server error", http.StatusInternalServerError, "", testKey},
 		{"not JSON", http.StatusOK, "<html>", testKey},
+		{"older document version", http.StatusOK,
+			`{"name":"X","document":{"schemaVersion":1,"cellSizeMm":5000,"width":1,"depth":1,"floor":["#"]},"prefabs":[` + characterJSON + `]}`, testKey},
 		{"newer document version", http.StatusOK,
-			`{"name":"X","document":{"schemaVersion":2,"cellSizeMm":5000,"width":1,"depth":1,"floor":["#"]}}`, testKey},
-		{"size and floor disagree", http.StatusOK, doc(`"width":2,"depth":1,"floor":["#"]`), testKey},
-		{"broken grid", http.StatusOK, doc(`"width":1,"depth":1,"floor":["x"]`), testKey},
-		{"no seats", http.StatusOK, doc(`"width":1,"depth":1,"floor":["#"],"maxPlayers":0`), testKey},
+			`{"name":"X","document":{"schemaVersion":3,"cellSizeMm":5000,"width":1,"depth":1,"floor":["#"]},"prefabs":[` + characterJSON + `]}`, testKey},
+		{"size and floor disagree", http.StatusOK, mapJSON(`"width":2,"depth":1,"floor":["#"]`), testKey},
+		{"broken grid", http.StatusOK, mapJSON(`"width":1,"depth":1,"floor":["x"]`), testKey},
+		{"no seats", http.StatusOK, mapJSON(oneCell + `,"maxPlayers":0`), testKey},
+		{"too many seats", http.StatusOK,
+			mapJSON(fmt.Sprintf(oneCell+`,"maxPlayers":%d`, sim.MaxPlayersPerInstance+1)), testKey},
+		{"no prefab for the players", http.StatusOK,
+			`{"name":"X","document":{"schemaVersion":2,"cellSizeMm":5000,"width":1,"depth":1,"floor":["#"]},"prefabs":[]}`, testKey},
+		{"a newer prefab version", http.StatusOK,
+			strings.Replace(mapJSON(oneCell), `"schemaVersion":1`, `"schemaVersion":2`, 1), testKey},
+		{"a fourth decimal", http.StatusOK, strings.Replace(mapJSON(oneCell), `"radius":0.251`, `"radius":0.2515`, 1), testKey},
+		{"an exponent", http.StatusOK, strings.Replace(mapJSON(oneCell), `"mass":60`, `"mass":6e1`, 1), testKey},
+		{"a spawn point over the void", http.StatusOK,
+			mapJSON(`"width":2,"depth":1,"floor":["#."],"spawns":[{"x":2.5,"y":0,"heading":0}]`), testKey},
+		{"an entity of a prefab not sent", http.StatusOK,
+			mapJSON(oneCell + `,"entities":[{"prefab":"garden-chair","x":0,"y":0,"z":0,"heading":180}]`), testKey},
+		{"a spawn point without a position", http.StatusOK, mapJSON(oneCell + `,"spawns":[{"heading":0}]`), testKey},
 	}
 	for _, tc := range cases {
 		srv := fakeExodustWeb(t, tc.status, "", tc.body)
@@ -128,7 +218,10 @@ func TestFetchNeedsItsSettings(t *testing.T) {
 
 func TestNextMap(t *testing.T) {
 	z := builtInMap()
-	arena := playedMap{id: 7, name: "Arena", revision: 3, etag: `"v3"`}
+	arena := playedMap{id: 7, name: "Arena", revision: 3, prefabs: []string{"character@1", "garden-chair@4"}, etag: `"v3"`}
+	withPrefabs := func(rev int, prefabs ...string) playedMap {
+		return playedMap{id: 7, revision: rev, prefabs: prefabs, etag: `"new"`}
+	}
 	failure := errors.New("connection refused")
 	cases := []struct {
 		name       string
@@ -140,9 +233,12 @@ func TestNextMap(t *testing.T) {
 		wantChange bool
 	}{
 		{"nothing changed (304)", arena, playedMap{}, true, nil, 7, false},
-		{"the same map saved again", arena, playedMap{id: 7, revision: 4}, false, nil, 7, true},
+		{"the same map saved again", arena, withPrefabs(4, "character@1", "garden-chair@4"), false, nil, 7, true},
 		{"another map chosen", arena, playedMap{id: 8, revision: 1}, false, nil, 8, true},
-		{"the same version under a new label", arena, playedMap{id: 7, revision: 3, etag: `"x"`}, false, nil, 7, false},
+		{"a prefab it uses saved again", arena, withPrefabs(3, "character@1", "garden-chair@5"), false, nil, 7, true},
+		{"a prefab it uses no more", arena, withPrefabs(3, "character@1"), false, nil, 7, true},
+		{"the same version under a new label (another prefab changed)", arena,
+			withPrefabs(3, "character@1", "garden-chair@4"), false, nil, 7, false},
 		{"the world map was taken away", arena, playedMap{}, false, errNoWorldMap, 0, true},
 		{"still no world map", z, playedMap{}, false, errNoWorldMap, 0, false},
 		{"exodustWeb down: keep playing", arena, playedMap{}, false, failure, 7, false},
@@ -153,5 +249,10 @@ func TestNextMap(t *testing.T) {
 		if next.id != tc.wantID || change != tc.wantChange {
 			t.Errorf("%s: got map %d, change %v; want map %d, change %v", tc.name, next.id, change, tc.wantID, tc.wantChange)
 		}
+	}
+	// Under a new label, the label is the new one: asking with the old one
+	// would get the whole map again every time.
+	if next, _ := nextMap(arena, withPrefabs(3, "character@1", "garden-chair@4"), false, nil); next.etag != `"new"` {
+		t.Errorf("kept the label %s, want the new one", next.etag)
 	}
 }
