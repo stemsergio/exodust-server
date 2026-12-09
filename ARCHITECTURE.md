@@ -11,7 +11,10 @@
 >   rows of the decision log and the step 9 defaults (plan step 9); on 2026-12-06, model names in
 >   sections 2, 4, 5 and 13, and later that day pieces, the game maker's models and protocol v5 in
 >   sections 2, 5, 7, 9, 11 and 13 (leak 2 of Claude's review that day, built on Sergio's choices
->   of that day); the same day, the product in English in section 13 (Sergio's decision).
+>   of that day); the same day, the product in English in section 13 (Sergio's decision); on
+>   2026-12-09, the "Today" marks of sections 5, 9, 10 and 11 (Sergio's first run: he edited a map
+>   and played it) and the game page and map editor in sections 5 and 13 (Sergio's requests that
+>   day, Claude's layout).
 > - Decisions: each section says who proposed what and who decided it; section 13 lists them all
 >   with dates. Since 2026-12-04 Sergio is the architect and chooses; Claude proposes options with
 >   pros, cons and a recommendation, and writes the code.
@@ -191,20 +194,26 @@ strings. Systems are functions over them. A new mechanic is a new component plus
   collision as a `UBX_` box inside); download it, shape it in Blender, upload it, and every map
   that places it takes the new look and shape.
 
-**Today** (step 6, 2026-12-05; written, not run yet) all of the above but the wall types:
+**Today** (step 6, 2026-12-05; Sergio ran it on 2026-12-09: he edited a map and played it, and it
+works; tests not run yet) all of the above but the wall types:
 - exodustWeb has a `Prefabs` table and an editor (`/Prefabs`): one fieldset per component (body,
   collider, control, visual, mover), in metres, kilograms, seconds and degrees with at most three
   decimals. A prefab's name never changes, since maps name it; players spawn as `character`.
 - Map documents version 2 have spawn points and entities (prefab, x, y, z, heading, and overrides
   of the switches visible, active and gravity); the map editor places, chooses, moves and removes
-  them, drawing each entity as the space its collider fills. Version 1 maps are upgraded when read.
+  them. Version 1 maps are upgraded when read. Since 2026-12-09 (Sergio's requests that day, after
+  his run; Claude's layout) the editor fills the window, with a side panel of sections that open
+  and close (the selection and its properties, a cell's too; the floor; entities and pieces; spawn
+  points; the map's settings; the view), each with its own tools and hints, and it draws every
+  entity and piece as its model seen from above, with its collider's outline on top.
 - The game server gets the map and the prefabs it uses in one answer (`cmd/server/mapsource.go`,
   `content.go`), reads every number exactly as whole thousandths, and `sim.NewContent`
   (`sim/spec.go`) checks it all against its own limits before playing it. Without exodustWeb it
   plays the built-in Z, with the same two prefabs exodustWeb seeds.
 
-**Today** (2026-12-06; written, not run yet; Sergio wrote the migration of the `Models` table,
-`mgrmodels`, the same day, and exodustWeb builds) the pieces and the models:
+**Today** (2026-12-06; Sergio wrote the migration of the `Models` table, `mgrmodels`, the same day,
+and exodustWeb builds; on 2026-12-09 he ran the site and played a map, one without pieces, so the
+pieces themselves are not tried yet) the pieces and the models:
 - Map documents (still version 2: an optional field) have `pieces`: prefab, x, y, z, a heading of
   0, 90, 180 or 270, and the switches visible and active. Prefab documents (still version 1) may
   have a collider of shape `"boxes"`, filled by exodustWeb from the model, for pieces only.
@@ -215,9 +224,11 @@ strings. Systems are functions over them. A new mechanic is a new component plus
   catalog (`Services/ModelCatalog.cs`: names, the browser's list, uploads, the default pack, seeded
   on startup), the `.glb` reader and box writer (`Models/GlbFile.cs`), uploads at
   `/Models/Upload`, and "new box" in `/Prefabs`. The prefab editor downloads and uploads a
-  prefab's model; the map editor places pieces (brown), apart from entities (blue).
-- The browser (`wwwroot/game/main.js`, `pieces.js`) reads its list from `/Game/Models`, falls back
-  on the default pack, hides the collision meshes, and draws the pieces instanced.
+  prefab's model; the map editor places pieces (outlined brown), apart from entities (blue).
+- The browser (`wwwroot/game/models.js`, `main.js`, `pieces.js`) reads its list from
+  `/Game/Models`, falls back on the default pack, hides the collision meshes, and draws the pieces
+  instanced. Since 2026-12-09 the map editor loads the models the same way (`models.js`, with the
+  list in the map's answer) to draw them.
 
 ## 6. Collisions: layers, masks and the pair filter
 
@@ -322,9 +333,11 @@ is in this zone?").
 
 The math library (physics M0, step 2) serves both packages: Q48.16 numbers, Q30 unit directions,
 `uint32` angles, vectors, an interpolated sin/cos table and an exact integer square root.
-**Today** it is written (2026-12-04, tests not run yet) and has replaced `sim/fixed.go`.
+**Today** it is written (2026-12-04; it runs in the game Sergio played on 2026-12-09; its tests
+not run yet) and has replaced `sim/fixed.go`.
 
-**Today** (step 4, physics M1, M3 and M5, written 2026-12-04, not run yet) the contract is
+**Today** (step 4, physics M1, M3 and M5, written 2026-12-04; Sergio played on it on 2026-12-09;
+tests not run yet) the contract is
 `physics/body.go`, and `sim/move.go` uses it every tick:
 
 ```go
@@ -391,8 +404,8 @@ hurts while you stand in it, a respawn timer, the ghost rule, the world edge.
 The border between the two: anything that must react within the same tick (a parry) is a rule, not
 a brain.
 
-**Today** (step 7, 2026-12-05; written, not run yet), with Sergio's three choices of that day, on
-Claude's options:
+**Today** (step 7, 2026-12-05; written, not tried yet: Sergio's run of 2026-12-09 left the guard
+out), with Sergio's three choices of that day, on Claude's options:
 - **Addressed by entity.** A brain's Hold input names the entity it drives (`sim.Input.Entity`),
   where a player's names the player; it does the same either way. sim accepts it only for an
   entity with a Control that no player drives, so a brain can never take a player's Character,
@@ -423,7 +436,8 @@ Claude's options:
 - Snapshots carry entities (id, prefab, position, heading), not chairs.
 - Until step 9 (protocol v3): JSON snapshots with every visible entity, to every player, 30 times
   a second. Fine for a few players, hopeless for 1024 (section 12).
-- **Today** (protocol v4, step 9, 2026-12-05; written, not run yet). The messages are defined once,
+- **Today** (protocol v4, step 9, 2026-12-05; Sergio played on it on 2026-12-09; the load bot not
+  run yet). The messages are defined once,
   in the package `protocol`, which the server, the browser (`wwwroot/game/snapshot.js`) and the
   load bot follow:
   - The token, the welcome and the inputs stay JSON text: few, and small. The welcome now says
@@ -441,7 +455,8 @@ Claude's options:
     constant that the load bot's numbers can change later.
   - **The load bot** (`cmd/loadbot`) connects N fake players, makes them wander, checks that every
     delta adds up, and prints what they receive every second.
-- **Today** (protocol v5, 2026-12-06; written, not run yet): the welcome's map lists the pieces
+- **Today** (protocol v5, 2026-12-06; Sergio played on it on 2026-12-09, on a map without pieces):
+  the welcome's map lists the pieces
   clients draw, once per connection, as `[prefab, x, y, z, turns]` (millimetres; quarter turns
   from north). They never come in snapshots. The server encodes that part once per map, since a
   map with thousands of pieces is over a megabyte of JSON and every player who joins (all of them
@@ -522,6 +537,10 @@ Claude's options:
 | 2026-12-06 | A piece is a kind of prefab | Claude (options: a kind of prefab, or its own kind; recommended prefab) | Sergio: prefab |
 | 2026-12-06 | Uploaded models go to a blob store behind an interface: a local folder outside the repo now, a CDN later; `wwwroot` keeps only the default pack, which the browser falls back on | Sergio (a blob system with a fallback to wwwroot, a CDN later), Claude (uploads never in `wwwroot`; versioned names; options: local folder now or Azure Blob now; recommended the folder) | Sergio: local folder now, CDN later |
 | 2026-12-06 | The whole product in English (pages, editors, the game, every message), even when Sergio and Claude talk in Spanish; other languages later, as a feature. It replaces "player-facing text in Colombian Spanish" | Sergio | Sergio |
+| 2026-12-09 | The game page is the game: the scene fills the window and nothing scrolls or zooms the page; the text has its own size, with magnifier buttons, and the game's boxes keep theirs; Space is kept for jumping; the console is one button on the bottom edge that opens upwards; the pad tutorial lasts 10 s, twice as long | Sergio (after his first run), Claude (how) | Sergio |
+| 2026-12-09 | The map editor gets a side panel of sections that open and close, each with its own tools and hints; making and removing floor apart from making and removing entities; a chosen entity or cell shows its properties there | Sergio (after his first run), Claude (the layout) | Sergio |
+| 2026-12-09 | Placed things are told apart by their models: the map draws each as its model seen from above, and the list you place from shows each prefab's model as its icon (initials when it has no model) | Sergio (an icon for each prefab, or the model itself on the map) | Claude, on Sergio's leave ("if needed"): the model, which also gives the icons |
+| 2026-12-09 | Times are stored and sent in UTC, and each browser shows them in its own time zone | Claude (the usual standard), on Sergio's report that the lists showed a time that wasn't his | Claude; for Sergio to confirm |
 
 Defaults Claude chose while writing this, for Sergio to confirm or change:
 - Entity ids carry a generation counter (section 4).
@@ -602,9 +621,9 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
     notch of the direction held lights up.
   - The compass is a strip at the top of the scene, as many 3D games have, rather than a round
     one: it shows 150° at a time, the points (N, NE, E, SE, S, SW, W, NW; in Spanish until the
-  product went all English on 2026-12-06), a tick every
-    15°, and the heading in degrees under the needle. It shows where the camera looks, which is
-    where W walks. Only on computers: on a phone up is always north.
+    product went all English on 2026-12-06), a tick every 15°, and the heading in degrees under
+    the needle. It shows where the camera looks, which is where W walks. Only on computers: on a
+    phone up is always north.
 - Step 9 (2026-12-05):
   - A tab's view: 100 m to come in, 110 m to leave, centred on its Character, or where it was
     last seen while it isn't; your own Character is always in it. Grid cells of 110 m.
@@ -631,7 +650,8 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
     stand 0 to 1 km above the floor, like entities.
   - The map editor needs no separate tool: placing a prefab that can be a piece puts it among the
     pieces, facing the nearest quarter turn; any other goes among the entities. Pieces are drawn
-    brown, entities blue; a piece switched off (not active) has a dashed edge.
+    brown, entities blue (since 2026-12-09, the outlines over their models); a piece switched off
+    (not active) has a dashed edge.
   - Only visible pieces reach the browser; invisible ones (switched off, or without a Visual: an
     invisible wall, like Source's player clips) still collide.
   - A model's collision meshes are named as in Unreal: `UBX_` boxes, and `UCP_`, `USP_` and `UCX_`,
@@ -650,4 +670,29 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
     An upload under a new name gives the model to the prefab being edited, to save.
 - All English (2026-12-06): the map editor's tool keys follow the English names, F floor, E erase,
   P place, S spawn, and V select (as in most editors); they were P, B, E, A and S, after the
-  Spanish ones.
+  Spanish ones. Since 2026-12-09 X removes entities and pieces too.
+- The game page and the map editor after Sergio's first run (2026-12-09):
+  - The game and the map editor are "app pages": they fill the window under the site's navigation
+    bar, with no footer, and the page itself never scrolls (`_Layout.cshtml`, `site.css`).
+  - The game's text goes from 25 % to 300 % (Sergio's range, the same day), in Chrome's zoom
+    steps, kept in the browser (`page.js`); 100 % is a quarter bigger than the site's text, since
+    Sergio found the first one too small. The page ignores Ctrl + the wheel, Ctrl + plus or minus,
+    and a pinch (the viewport tag, `touch-action`, and Safari's gesture events); Ctrl + 0 still
+    puts the browser back at 100 %. The connection message sits above the pause menu, not under
+    it. A screen taller than wide sees at most 85° from
+    top to bottom, about what the old 3:4 game area gave; it sees less to the sides instead.
+  - Space does nothing on the game page but in text boxes, and sends nothing until there is a jump
+    (physics M2). The bar along the bottom holds the console (counting the lines that came while
+    it was closed), the level, XP and "+10 XP", and the text size. The free plan's ad strip sits
+    between the scene and the bar.
+  - The map editor's panel is on the right, 22 rem wide (under the map on screens narrower than
+    768 px); the browser remembers which sections are open. It starts on Select. Removing spawn
+    points has its button only; Space + drag moves the view, as in most editors; Delete on a
+    chosen cell erases its floor. It zooms in to 100 pixels per metre (it was 16), and walls are
+    drawn at most 8 px thick.
+  - Models are drawn from above at up to 200 pixels per metre and 512 a side, and icons at 96
+    pixels, with the game's lights; on screen, a model under 6 px is drawn as its colour instead.
+    While placing, a see-through copy shows where a click puts it; Select and Remove outline and
+    name what is under the mouse. A chosen cell lists up to 40 things that stand on it.
+  - Times read year-month-day and hours 0 to 23 (`2026-12-09 15:45`), the same in every language;
+    their tooltip names the time zone.
