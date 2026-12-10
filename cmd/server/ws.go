@@ -23,7 +23,7 @@ type client struct {
 	tab    uint64          // this connection's number, server-wide: a newer tab has a higher one
 	view   tabView         // what this tab was told, for the next snapshot's deltas (interest.go); only its instance's loop touches it
 
-	// keys are the movement keys this tab holds (a sim.Keys), and yaw where
+	// keys are the keys this tab holds (a sim.Keys: moving, and jump), and yaw where
 	// it looks (a physics.Angle), written by this tab's reader goroutine and
 	// read by its instance's loop on every tick. Atomic, so both can touch
 	// them at the same time safely. Held keys and a yaw are states, not

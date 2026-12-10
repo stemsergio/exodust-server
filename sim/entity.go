@@ -301,37 +301,40 @@ type EntityView struct {
 	Pos     physics.Vec3
 	Heading physics.Angle
 	Player  PlayerID // who drives it; 0: nobody, or a brain
+	Jumping bool     // in the middle of a jump (jump.go): its driver has no control until it lands
 }
 
 // View returns what the server may read of entity id, visible or not, and
 // false if that entity is gone. Brains read the entities they drive with it.
 func (s *State) View(id EntityID) (EntityView, bool) {
-	sl, ok := s.slotOf(id)
-	if !ok {
+	if _, ok := s.slotOf(id); !ok {
 		return EntityView{}, false
 	}
+	return s.view(id.slot()), true
+}
+
+// view is what the server may read of the entity in slot i, a living one.
+func (s *State) view(i uint32) EntityView {
+	sl := &s.slots[i]
 	tr := &s.transforms.rows[sl.rows[transformKind]]
-	view := EntityView{ID: id, Prefab: sl.prefab, Pos: tr.Pos, Heading: tr.Heading}
+	view := EntityView{ID: makeID(i, sl.gen), Prefab: sl.prefab, Pos: tr.Pos, Heading: tr.Heading}
 	if c := sl.rows[controlKind]; c >= 0 {
 		view.Player = s.controls.rows[c].Player
 	}
-	return view, true
+	if m := sl.rows[moverKind]; m >= 0 {
+		view.Jumping = s.movers.rows[m].Jumping
+	}
+	return view
 }
 
 // AppendVisible appends a view of every visible entity to into and returns
 // the result, in the order of the Transform array: the same order every run.
 func (s *State) AppendVisible(into []EntityView) []EntityView {
-	for r, tr := range s.transforms.rows {
-		i := s.transforms.owners[r]
-		sl := &s.slots[i]
-		if v := sl.rows[visualKind]; v < 0 || !s.visuals.rows[v].Visible {
+	for _, i := range s.transforms.owners {
+		if v := s.slots[i].rows[visualKind]; v < 0 || !s.visuals.rows[v].Visible {
 			continue
 		}
-		view := EntityView{ID: makeID(i, sl.gen), Prefab: sl.prefab, Pos: tr.Pos, Heading: tr.Heading}
-		if c := sl.rows[controlKind]; c >= 0 {
-			view.Player = s.controls.rows[c].Player
-		}
-		into = append(into, view)
+		into = append(into, s.view(i))
 	}
 	return into
 }

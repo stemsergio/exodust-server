@@ -58,24 +58,46 @@ func axis(plus, minus bool) int {
 // become the way it asks to walk; the character controller (physics.Walk)
 // turns that into its velocity across the floor, and the entity turns
 // towards that way, TurnRate at most per tick. Asking for nothing keeps
-// where it faces.
+// where it faces. Standing on something, a press of Space jumps instead.
+//
+// In the middle of a jump (jump.go) none of that happens: the aim is only
+// kept within the body's AirAim. On the tick after it lands, the body turns
+// halfway to the aim, and walks again.
 func steer(s *State) {
 	for r := range s.controls.rows {
 		ctl := &s.controls.rows[r]
-		rows := s.slots[s.controls.owners[r]].rows
+		i := s.controls.owners[r]
+		rows := s.slots[i].rows
 		b, m := rows[bodyKind], rows[moverKind]
 		if b < 0 || m < 0 {
 			continue // driven, but nothing to walk with
 		}
 		mover := &s.movers.rows[m]
+		body := &s.bodies.rows[b]
+		tr := &s.transforms.rows[rows[transformKind]]
+
+		if mover.Jumping {
+			ctl.Yaw = aimWithin(ctl.Yaw, tr.Heading, mover.Jump.AirAim)
+			if !mover.Grounded {
+				continue // committed: no legs, no turning, until it lands
+			}
+			mover.Jumping = false
+			tr.Heading = halfway(tr.Heading, ctl.Yaw)
+		}
+
+		// A jump leaves with the speed the body has: the ground takes nothing
+		// on the tick it pushes off.
+		if mover.Grounded && mover.Jump.Height > 0 && body.Gravity && takePress(ctl, KeyJump, s.Counter) {
+			jump(mover, body, makeID(i, s.slots[i].gen), s.Counter)
+			continue
+		}
+
 		var wish physics.Dir3
 		if offset, ok := wishOffset(ctl.Held); ok {
 			heading := ctl.Yaw + offset
 			wish = physics.HeadingDir(heading)
-			tr := &s.transforms.rows[rows[transformKind]]
 			tr.Heading = turnToward(tr.Heading, heading, mover.TurnRate)
 		}
-		body := &s.bodies.rows[b]
 		body.Vel = physics.Walk(body.Vel, wish, mover.Walk, mover.Grounded)
 	}
 }

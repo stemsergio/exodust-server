@@ -29,16 +29,18 @@ const MaxPlayersPerInstance = 1024
 // 1, 2, 3… as they first connect; the account's real id never enters sim.
 type PlayerID uint32
 
-// Keys is the set of movement keys a player holds, one bit each, in one byte:
-// forward, back, left and right, relative to where the player looks (W, S, A
-// and D on a keyboard). KeyForward|KeyRight (0b1001) means both are held.
+// Keys is the set of keys a player holds, one bit each, in one byte: forward,
+// back, left and right, relative to where the player looks (W, S, A and D on
+// a keyboard), and jump (Space). KeyForward|KeyRight (0b1001) means both are
+// held.
 type Keys uint8
 
 const (
-	KeyForward Keys = 1 << iota // 0b0001
-	KeyBack                     // 0b0010
-	KeyLeft                     // 0b0100
-	KeyRight                    // 0b1000
+	KeyForward Keys = 1 << iota // 0b00001
+	KeyBack                     // 0b00010
+	KeyLeft                     // 0b00100
+	KeyRight                    // 0b01000
+	KeyJump                     // 0b10000: an event, used once per press (buffer.go)
 )
 
 // ReconnectTicks is how long a disconnected Character waits for its player:

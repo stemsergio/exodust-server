@@ -17,7 +17,9 @@
 > snapshots a second and the messages in package `protocol` are Sergio's choices, on Claude's
 > options; the 100 m / 110 m view and its grid are Claude's defaults. Pieces (2026-12-06): read
 > with the map and listed in the welcome, encoded once per map, protocol v5: Claude, on Sergio's
-> choice that day to bake them into the map.
+> choice that day to bake them into the map. The jump (2026-12-10, plan step 12, Sergio's
+> committed jump): the jump key, entity states and each prefab's aim in the air, protocol v6, by
+> Claude.
 
 Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
 
@@ -45,7 +47,8 @@ Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
   when the map or one of its prefabs has a new revision. exodustWeb down: keep playing. No map:
   the built-in Z.
 - `content.go`: the map document (version 2, with its entities' brains and, since 2026-12-06, its
-  pieces) and prefab documents (version 1; a piece's collider may be several boxes) as exodustWeb
+  pieces) and prefab documents (version 1; a piece's collider may be several boxes; since
+  2026-12-10 a mover's jump, its four fields optional: no height, no jump) as exodustWeb
   sends them, read into `sim`'s design data. Numbers in metres,
   kilograms and degrees are read exactly as whole thousandths from their text, never through a
   float; `sim.NewContent` then checks it all.
@@ -55,8 +58,9 @@ Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
   text, snapshots as binary). If a player has two tabs for a moment, their keys are combined and
   the yaw comes from the newest tab.
 - `protocol.go`: the server's side of the messages, which are defined in package `protocol`
-  (`../../protocol`, version 5): the welcome, with the map and its pieces encoded once per map
-  (`encodeMap`), an entity as clients see it (millimetres, 16-bit headings), keys from an input,
+  (`../../protocol`, version 6): the welcome, with the map and its pieces encoded once per map
+  (`encodeMap`) and each jumping prefab's aim in the air, an entity as clients see it
+  (millimetres, 16-bit headings, its state: jumping or not), keys from an input (Space included),
   and the closing codes for the WebSocket library. The browser side is `wwwroot/game/net.js`,
   `snapshot.js`, `main.js` and `pieces.js`.
 

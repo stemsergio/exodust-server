@@ -13,22 +13,26 @@ package protocol
 //	1   uint8   version: Version
 //	2   uint32  tick: the server tick it shows
 //	6   uint8   flags: bit 0 keyframe (forget every entity you know, then apply this)
-//	7   uint16  how many entered, then each, 24 bytes:
+//	7   uint16  how many entered, then each, 25 bytes:
 //	              uint32 id, uint16 prefab, int32 x, int32 y, int32 z,
-//	              uint16 heading, uint32 player
+//	              uint16 heading, uint32 player, uint8 state
 //	    uint16  how many changed, then each:
-//	              uint32 id, uint8 fields (ChangedXY, ChangedZ, ChangedHeading),
-//	              then only what fields names: int32 x, int32 y | int32 z | uint16 heading
+//	              uint32 id, uint8 fields (ChangedXY, ChangedZ, ChangedHeading,
+//	              ChangedState), then only what fields names: int32 x, int32 y |
+//	              int32 z | uint16 heading | uint8 state
 //	    uint16  how many left, then each: uint32 id
 //
 // Positions are whole millimetres (x east, y north, z up; ../COORDINATES.md).
 // A heading is a compass heading in 65 536ths of a turn: the server's uint32
 // heading without its low 16 bits, plenty for drawing. "player" is who drives
-// the entity; 0 for nobody, or a brain. An entity in view whose millimetres
-// and heading did not change is not in the message at all.
+// the entity; 0 for nobody, or a brain. "state" is what the entity is doing,
+// as meaning, never as an animation (since version 6, 2026-12-10): StateNone
+// or StateJumping; leak 3 brings the rest, and the tick each one began. An
+// entity in view whose millimetres, heading and state did not change is not
+// in the message at all.
 //
 // A snapshot with nothing in it is 13 bytes. An entity that walks costs 13
-// (id, fields, x, y), 15 if it turns too; one that comes into view, 24.
+// (id, fields, x, y), 15 if it turns too; one that comes into view, 25.
 
 import (
 	"encoding/binary"
@@ -45,11 +49,18 @@ const (
 	ChangedXY      = 1 << iota // X and Y
 	ChangedZ                   // Z
 	ChangedHeading             // Heading
+	ChangedState               // State
+)
+
+// What an entity is doing, in Entity.State and Change.State.
+const (
+	StateNone    = 0 // nothing that clients are told about: standing, walking, falling
+	StateJumping = 1 // in the middle of a jump: its driver has no control until it lands
 )
 
 const (
 	flagKeyframe = 1
-	changedAll   = ChangedXY | ChangedZ | ChangedHeading
+	changedAll   = ChangedXY | ChangedZ | ChangedHeading | ChangedState
 	maxList      = 1<<16 - 1 // entities in one list: its count is a uint16
 )
 
@@ -64,14 +75,16 @@ type Entity struct {
 	X, Y, Z int32  // millimetres
 	Heading uint16 // 65 536ths of a turn, a compass heading
 	Player  uint32 // who drives it; 0: no player
+	State   uint8  // what it is doing: StateNone, StateJumping
 }
 
 // Change is what changed of an entity a client already sees.
 type Change struct {
 	ID      uint32
-	Fields  uint8 // which of the values below are news: ChangedXY, ChangedZ, ChangedHeading
+	Fields  uint8 // which of the values below are news: ChangedXY, ChangedZ, ChangedHeading, ChangedState
 	X, Y, Z int32
 	Heading uint16
+	State   uint8
 }
 
 // Snapshot is one snapshot message.
@@ -107,6 +120,7 @@ func AppendSnapshot(buf []byte, s *Snapshot) ([]byte, error) {
 		buf = le.AppendUint32(buf, uint32(e.Z))
 		buf = le.AppendUint16(buf, e.Heading)
 		buf = le.AppendUint32(buf, e.Player)
+		buf = append(buf, e.State)
 	}
 
 	buf = le.AppendUint16(buf, uint16(len(s.Changed)))
@@ -122,6 +136,9 @@ func AppendSnapshot(buf []byte, s *Snapshot) ([]byte, error) {
 		}
 		if c.Fields&ChangedHeading != 0 {
 			buf = le.AppendUint16(buf, c.Heading)
+		}
+		if c.Fields&ChangedState != 0 {
+			buf = append(buf, c.State)
 		}
 	}
 
@@ -152,7 +169,7 @@ func ReadSnapshot(data []byte) (Snapshot, error) {
 	s.Keyframe = flags&flagKeyframe != 0
 
 	if n := int(r.u16()); r.err == nil && n > 0 {
-		s.Entered = make([]Entity, 0, min(n, r.left()/24))
+		s.Entered = make([]Entity, 0, min(n, r.left()/25))
 		for range n {
 			s.Entered = append(s.Entered, Entity{
 				ID:      r.u32(),
@@ -162,6 +179,7 @@ func ReadSnapshot(data []byte) (Snapshot, error) {
 				Z:       int32(r.u32()),
 				Heading: r.u16(),
 				Player:  r.u32(),
+				State:   r.u8(),
 			})
 		}
 	}
@@ -181,6 +199,9 @@ func ReadSnapshot(data []byte) (Snapshot, error) {
 			}
 			if c.Fields&ChangedHeading != 0 {
 				c.Heading = r.u16()
+			}
+			if c.Fields&ChangedState != 0 {
+				c.State = r.u8()
 			}
 			s.Changed = append(s.Changed, c)
 		}

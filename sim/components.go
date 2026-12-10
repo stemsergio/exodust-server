@@ -95,9 +95,21 @@ type Visual struct {
 
 // Mover is how an entity walks under its own power: the settings of the
 // character controller (physics M4), how fast it turns to face where it
-// walks, and whether it stood on something at the end of the last tick.
+// walks, how it jumps (physics M2, jump.go), and whether it stood on
+// something at the end of the last tick, or is in the middle of a jump.
 type Mover struct {
 	Walk     physics.Walker // top speed, acceleration, deceleration, air control
 	TurnRate physics.Angle  // the most its heading turns in one tick
+	Jump     Jump           // how it jumps; a Height of 0: it can't
 	Grounded bool           // it stood on the ground, or on something, last tick
+	Jumping  bool           // it jumped and hasn't landed yet: no control until it does
+}
+
+// Jump is how a Mover jumps: Sergio's committed jump (2026-12-10). The numbers
+// are the prefab's: they differ by the kind of character.
+type Jump struct {
+	Height physics.Fixed // how high it jumps, before the die
+	Spread physics.Fixed // the die makes the height up to this share more or less (One: 100 %)
+	Tilt   physics.Angle // the die tilts the jump up to this far from straight up, any way round
+	AirAim physics.Angle // in a jump, the aim turns at most this far from the body, either way; HalfTurn: no limit
 }

@@ -25,6 +25,9 @@
 > - Edited by Claude on 2026-12-05 (plan step 5; M4 written on 2026-12-04): M4's status and "How it
 >   is built" in 2.12. The controls it serves (mouse look, WASD relative to the camera, facing where
 >   you walk) are Sergio's of 2026-12-02; the numbers in it are Claude's defaults.
+> - Edited by Claude on 2026-12-10: M2 moved ahead of M6 and became the committed jump, and the
+>   "Jump" bullet in 2.12 (Sergio's decisions that day); later that day M2's status and how the
+>   jump is built, in 2.12 (plan step 12, written by Claude).
 
 What the server simulates, in what order to build it, what it costs, and what we skip.
 Lives with the engine it describes, Isaac, in `exodust-server/physics`; the game-specific parts
@@ -38,7 +41,7 @@ your machine will differ by ±2×. Costs marked **est.** are estimates.
 Tags used below: **Off** = something in the original list that is not quite right.
 **Missing** = not in the original list but needed. **Skip** = not worth doing (now or ever).
 
-Last updated: 2026-12-04 (before that, 2026-10-08)
+Last updated: 2026-12-10 (before that, 2026-12-04 and 2026-10-08)
 
 ---
 
@@ -113,7 +116,8 @@ M0 uses integer Newton: `Isqrt` in `sqrt.go`.
 ## 1. Milestones and status
 
 Each milestone ends with a test that proves it. Build order (decision E: Claude's recommendation,
-chosen by Sergio on 2026-12-04): **M0 → M1 → M3 + M5 → M4 → M6**; M2 and M7 after those; M8 to
+chosen by Sergio on 2026-12-04): **M0 → M1 → M3 + M5 → M4 → M6**; M2 and M7 after those. Since 2026-12-10 (Sergio) M2 comes next,
+before M6; M8 to
 M10 when needed. "Plan step" ties each milestone to the plan in the code folder's `CLAUDE.md`.
 Size is rough, from when Sergio meant to write the engine himself while learning Go: **S** an
 evening or two, **M** a weekend, **L** a week or more. Since 2026-12-04 Claude writes it.
@@ -122,13 +126,13 @@ evening or two, **M** a weekend, **L** a week or more. Since 2026-12-04 Claude w
 |---|---|---|---|---|---|---|
 | M0 | Math library | Q16 type, `Mul`/`Div` with symmetric rounding, `isqrt`, vec3, length, normalize; Q30 unit vectors, `uint32` angles, interpolated sin/cos table | +v and −v both decay to 0 under damping; `isqrt` exact on 2M random values; a point 500 m away along any heading lands within 0.1 mm of the float64 answer | M | 2 | Written 2026-12-04 (Claude); tests not run yet |
 | M1 | Motion | Integration, gravity (a switch plus a scale per body), damping, speed caps | 10 m drop ≈ 43 ticks; 10 000 ticks with the same inputs give the same state hash on Windows and Linux | S | 4 | Written 2026-12-04 (Claude); tests not run yet |
-| M2 | Ground | Flat plane → heightmap, grounded state, jump | Jump height matches `v0²/2g` within one tick | M | later | TODO |
+| M2 | Ground and the committed jump | Grounded state, standing on bodies and pieces, the committed jump (2.12), its launch speed solved on the engine's own steps; the heightmap moved to M8 | Jump height within 1 mm of what was asked; no control in the air; a run-up carries through the jump | M | 12 (Sergio, 2026-12-10: before M6, for a video) | Written 2026-12-10 (Claude); tests not run yet; standing on pieces and props is the solver's, not tested on its own yet |
 | M3 | Collisions | Hashed grid on X/Y, the map's walls through `StaticWorld`, capsule/box/sphere narrowphase, contact solver (restitution, friction, position correction) | Heavier capsule pushes lighter one in proportion to mass; 264-character crowd at rest jitters < 1 cm | L | 4 | Written 2026-12-04 (Claude); tests not run yet |
 | M4 | Character movement | Accelerate toward target, air control, input cap vs external cap | A 20 m/s knockback survives holding "forward" | M | 5 | Written 2026-12-04 (Claude); tests not run yet |
 | M5 | Collision rules | Layers and masks (World in every mask), the pair filter hook; the ghost and immunity filter itself lives in `sim` | Ghost pair passes through each other both ways; immunity ends at exactly kill tick + 60; no data can take World out of a mask | S | 4 | Hook and layers written 2026-12-04 (Claude), tests not run yet; the ghost rule itself comes later |
 | M6 | Attacks | Beam raycast with grid traversal, swept projectiles, first hit | A 300 m/s projectile never passes through a capsule; a beam hits the nearer of two aligned capsules | M | later | TODO |
 | M7 | Impact damage | Δv-based damage, fall damage, wall slam, kill attribution | 3 m fall = 0 damage, 10 m fall > 0; resting contact = 0 | S | later | TODO |
-| M8 | Static world | Static boxes beyond the map's grid walls, slopes, steps, ground snapping | Walk up 0.3 m steps; can't walk up > 45°; no "flying off" downhill | L | later | TODO |
+| M8 | Static world | Heightmap, static boxes beyond the map's grid walls, slopes, steps, ground snapping | Walk up 0.3 m steps; can't walk up > 45°; no "flying off" downhill | L | later | TODO |
 | M9 | Volumes | Drag zones (foliage, mud, water), optional buoyancy | Body inside a zone reaches the zone's terminal speed | S | later | TODO |
 | M10 | Performance pass | Early-outs, sleeping, profiling | Brawl tick < 2 ms on the target VPS | M | later | TODO |
 | — | Later | Rotation for props, springs/tethers, wind zones with cone shelters, moving platforms | — | — | — | — |
@@ -369,8 +373,30 @@ Most of the "feel" of the game lives here.
 - **Grounded check:** ground within ~5 cm below, with slope ≤ max walkable (e.g. 45°).
 - **Steps:** climb ledges up to ~0.3 m without jumping.
 - **Ground snapping:** stick to the ground walking downhill, or characters "fly" off slopes.
-- **Jump:** `v0 = √(2gh)`, only when grounded. Optional coyote time (a few ticks of grace after leaving
-  a ledge).
+- **Jump: committed** (Sergio, 2026-12-10). A speed upward, only when grounded, on top of the
+  speed the body already has. From then until it lands the player has no control: no air
+  control, the body does not turn, and only physics moves it (gravity, walls, hits). A jump is a
+  bet: jump over a ground attack and a skillshot can't be dodged. Jumps are slightly
+  unpredictable: a die, worked out from the tick and the entity (so still deterministic), bends
+  each jump's height and tilts it a little; its spread is a stat per prefab (the kind of
+  character), and a jump skill will narrow it later, through the effects core. In the air the
+  aim turns at most a set angle from the body, a stat per prefab (30° to 90°; an owl 180°), and on
+  landing the body faces halfway between the aim and itself. No coyote time and no apex tricks:
+  they are the "every game" jump Sergio wants to avoid. A body that walks off a ledge without
+  jumping keeps its air control (Claude's reading, 2026-12-10: Sergio spoke of jumping).
+- **The height is exact on the engine's steps.** The textbook `v0 = √(2gh)` assumes smooth time;
+  the engine steps (speed first, then position: semi-implicit Euler), and from `v0` it climbs only
+  `v0²/2g − v0/2`: 10 cm short on a 1.2 m jump that takes 0.4 s at 30 ticks per second. Rather
+  than change how every body moves, `JumpSpeed` (`jump.go`) searches for the smallest speed whose
+  climb, tick by tick, reaches the height (about 20 tries, only when someone jumps). Claude
+  first wrote "gravity integrated exactly (½·g·t²)" here; adding that term to every body would
+  have made bodies resting on bodies hover a few millimetres, so it changed on writing the code.
+
+  How it is built (plan step 12, 2026-12-10, Claude): `physics/jump.go` (the speed),
+  `sim/jump.go` (the die, the aim within its limit, the landing turn) and `sim/move.go` (steer:
+  Space, read once per press through the input buffer; no legs and no turning while `Jumping`).
+  The prefab's stats: `jumpHeight` (1 m), `jumpSpread` (0.05), `jumpTilt` (5°) and `airAim` (60°),
+  Claude's defaults.
 - Rejected alternative: kinematic "move and slide" controllers (common in shooters). They make
   mass-based pushing, knockback and impact damage much harder, which are core here.
 

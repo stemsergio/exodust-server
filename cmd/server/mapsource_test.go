@@ -25,7 +25,8 @@ const (
 		            "friction":0,"restitution":0,"active":true,"zone":false},
 		"control":{},
 		"visual":{"model":"keshin-chibi","visible":true},
-		"mover":{"speed":2,"acceleration":15,"deceleration":20,"airControl":0.3,"turnRate":720}}}`
+		"mover":{"speed":2,"acceleration":15,"deceleration":20,"airControl":0.3,"turnRate":720,
+		         "jumpHeight":1,"jumpSpread":0.05,"jumpTilt":5,"airAim":60}}}`
 	gardenChairJSON = `{"name":"garden-chair","revision":4,"document":{"schemaVersion":1,
 		"body":{"mode":"static","gravity":false},
 		"collider":{"shape":"box","west":-0.288,"east":0.288,"south":-0.24,"north":0.363,"bottom":0,"top":0.992,

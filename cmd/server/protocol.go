@@ -4,7 +4,7 @@ package main
 // messages into sim's inputs. The messages themselves (their fields, the
 // binary snapshot, the closing codes) are defined once, in package protocol
 // (../../protocol), which the browser and the load bot read too. Since
-// 2026-12-06 (the map's pieces): protocol version 5.
+// 2026-12-10 (the jump, plan step 12): protocol version 6.
 
 import (
 	"encoding/json"
@@ -25,7 +25,7 @@ const (
 	closeOldVersion = websocket.StatusCode(protocol.CloseOldVersion) // the page is from before an update; it must reload
 )
 
-// keysOf packs an input's four booleans into sim's one-byte form, one bit per key.
+// keysOf packs an input's five booleans into sim's one-byte form, one bit per key.
 func keysOf(in protocol.Input) sim.Keys {
 	var k sim.Keys
 	if in.Forward {
@@ -39,6 +39,9 @@ func keysOf(in protocol.Input) sim.Keys {
 	}
 	if in.Right {
 		k |= sim.KeyRight
+	}
+	if in.Jump {
+		k |= sim.KeyJump
 	}
 	return k
 }
@@ -71,7 +74,11 @@ func encodeWelcome(id sim.PlayerID, m playedMap) ([]byte, error) {
 	}
 	prefabs := make([]protocol.Prefab, 0, len(c.Prefabs))
 	for i, p := range c.Prefabs {
-		prefabs = append(prefabs, protocol.Prefab{ID: uint16(i + 1), Name: p.Name, Model: p.Model})
+		pf := protocol.Prefab{ID: uint16(i + 1), Name: p.Name, Model: p.Model}
+		if p.Mover != nil && p.Mover.Jump.Height > 0 {
+			pf.AirAim = uint32(p.Mover.Jump.AirAim)
+		}
+		prefabs = append(prefabs, pf)
 	}
 	return json.Marshal(welcomeMessage{
 		V:            protocol.Version,
@@ -100,9 +107,9 @@ func encodeMap(name string, c *sim.Content) (json.RawMessage, error) {
 }
 
 // entityOf is what clients see of an entity: its position in whole
-// millimetres and its heading in 65 536ths of a turn.
+// millimetres, its heading in 65 536ths of a turn, and what it is doing.
 func entityOf(v sim.EntityView) protocol.Entity {
-	return protocol.Entity{
+	e := protocol.Entity{
 		ID:      uint32(v.ID),
 		Prefab:  uint16(v.Prefab),
 		X:       millimetres(v.Pos.X),
@@ -111,6 +118,10 @@ func entityOf(v sim.EntityView) protocol.Entity {
 		Heading: uint16(v.Heading >> 16),
 		Player:  uint32(v.Player),
 	}
+	if v.Jumping {
+		e.State = protocol.StateJumping
+	}
+	return e
 }
 
 // millimetres converts the simulation's fixed-point numbers to the whole

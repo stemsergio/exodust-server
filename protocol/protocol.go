@@ -12,7 +12,8 @@
 // Versions: 2 (plan step 3) brought entities; 3 (step 5), keys relative to
 // where you look; 4 (step 9), binary snapshots that carry only what changed
 // near your Character; 5 (2026-12-06, leak 2), the map's pieces in the
-// welcome.
+// welcome; 6 (2026-12-10, plan step 12), the jump: the jump key, each
+// entity's state (jumping or not) and each prefab's aim in the air.
 //
 // Every message carries the version: JSON ones as "v", binary ones in their
 // second byte. A page from before an update speaks an older one: the server
@@ -23,13 +24,16 @@
 //	first message  the token from exodustWeb (a JWT signed with the key both
 //	               share, issued by TokenIssuer for TokenAudience)
 //	then           Input, as JSON:
-//	               {"v":5,"type":"input","seq":17,"forward":true,"back":false,
-//	                "left":false,"right":true,"yaw":1073741824}
+//	               {"v":6,"type":"input","seq":17,"forward":true,"back":false,
+//	                "left":false,"right":true,"jump":false,"yaw":1073741824}
 //	               every time the held keys change, and while the camera turns
 //	               (at most once per tick). forward, back, left and right are
 //	               W, S, A and D, relative to "yaw": where the player looks, a
 //	               compass heading where a full turn is 2^32
-//	               (../COORDINATES.md). A missing field means false, or north.
+//	               (../COORDINATES.md). "jump" is Space: what counts is each
+//	               press (up, then down), so a page sends it down and then up
+//	               again, each as its own message. A missing field means
+//	               false, or north.
 //	               "seq" numbers the inputs of a connection 1, 2, 3…; an input
 //	               whose seq is not above the last one is dropped (0: not
 //	               numbered, as when typed by hand in the page's console).
@@ -38,10 +42,10 @@
 // Server -> client:
 //
 //	Welcome, as JSON text, once, after the token is accepted:
-//	  {"v":5,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
+//	  {"v":6,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
 //	   "map":{"name":"Arena","cellMm":5000,"floor":["##.",".##"],
 //	          "pieces":[[3,-5000,2500,0,2],[3,0,2500,0,1]]},
-//	   "prefabs":[{"id":1,"name":"character","model":"keshin-chibi"},
+//	   "prefabs":[{"id":1,"name":"character","model":"keshin-chibi","airAim":715827882},
 //	              {"id":2,"name":"garden-chair","model":"garden-chair"},
 //	              {"id":3,"name":"stone-block","model":"stone-block"}]}
 //	  "you" is your player number: the entity whose player is "you" is yours.
@@ -55,7 +59,11 @@
 //	  collisions are the server's. "prefabs" says what each prefab is drawn
 //	  as: a model name, never a file ("" for a prefab nobody sees). Which file
 //	  draws a name, its version and its detail are each client's business (the
-//	  browser asks exodustWeb for its list).
+//	  browser asks exodustWeb for its list). "airAim", for a prefab that
+//	  jumps, is how far its aim may turn from where its body faces while it
+//	  is in a jump, either way, as an angle where a full turn is 2^32 (2^31,
+//	  a half turn: no limit). The server keeps the aim within it; a client
+//	  keeps its camera within it too, so what you see is where you aim.
 //	Snapshot, binary, snapshotRate times per second (snapshot.go): what
 //	  changed near your Character since the snapshot before. A keyframe (the
 //	  first one, or after one had to be dropped) carries everything near it.
@@ -73,7 +81,7 @@
 package protocol
 
 // Version is the version of the messages, sent in every one of them.
-const Version = 5
+const Version = 6
 
 // Closing codes.
 const (
@@ -99,6 +107,7 @@ type Input struct {
 	Back    bool   `json:"back"`
 	Left    bool   `json:"left"`
 	Right   bool   `json:"right"`
+	Jump    bool   `json:"jump"`
 	Yaw     uint32 `json:"yaw"`
 }
 
@@ -129,4 +138,8 @@ type Prefab struct {
 	ID    uint16 `json:"id"`
 	Name  string `json:"name"`
 	Model string `json:"model"` // a model name, such as "keshin-chibi"; the client picks the file
+
+	// AirAim: in a jump, how far the aim may turn from the body, either way
+	// (a full turn is 2^32); left out for a prefab that doesn't jump.
+	AirAim uint32 `json:"airAim,omitempty"`
 }

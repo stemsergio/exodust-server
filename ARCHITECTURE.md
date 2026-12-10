@@ -14,7 +14,9 @@
 >   of that day); the same day, the product in English in section 13 (Sergio's decision); on
 >   2026-12-09, the "Today" marks of sections 5, 9, 10 and 11 (Sergio's first run: he edited a map
 >   and played it) and the game page and map editor in sections 5 and 13 (Sergio's requests that
->   day, Claude's layout).
+>   day, Claude's layout); on 2026-12-10, the committed jump and the new order of the plan in
+>   section 13 (Sergio's decisions that day, after Claude's research on skills, buffs and jumps),
+>   and later that day protocol v6 in section 11 (plan step 12, written by Claude).
 > - Decisions: each section says who proposed what and who decided it; section 13 lists them all
 >   with dates. Since 2026-12-04 Sergio is the architect and chooses; Claude proposes options with
 >   pros, cons and a recommendation, and writes the code.
@@ -447,7 +449,8 @@ out), with Sergio's three choices of that day, on Claude's options:
     flickers at the border. The server sorts the visible entities into a grid of 110 m cells once
     per snapshot, and each tab looks at the 3 x 3 cells around it (`cmd/server/interest.go`).
   - **Deltas** against the last snapshot sent to that tab (TCP neither loses nor reorders): what
-    came into view (24 bytes each), what moved or turned (13 to 19 bytes), what left (4). When
+    came into view (24 bytes each; 25 since v6), what moved or turned (13 to 19 bytes; 20 since
+    v6), what left (4). When
     the server must drop a snapshot for a connection too slow to keep up, the next one is a
     keyframe with everything in view.
   - **Binary**, a format of our own (`protocol/snapshot.go`): little-endian, positions in whole
@@ -461,6 +464,12 @@ out), with Sergio's three choices of that day, on Claude's options:
   from north). They never come in snapshots. The server encodes that part once per map, since a
   map with thousands of pieces is over a megabyte of JSON and every player who joins (all of them
   after a map change) gets it.
+- **Today** (protocol v6, 2026-12-10, plan step 12, written by Claude, not run yet): the jump. The
+  input has a "jump" key (Space), counted once per press by the press latch and the input buffer.
+  Every entity carries a state, as meaning, never as an animation: 0 (nothing to tell) or 1
+  (jumping); it costs a byte only when it changes. It is the first piece of leak 3, which brings
+  the other states and the tick each began. The welcome gives each prefab that jumps its
+  `airAim`, so the browser keeps its camera within the same limit the server keeps the aim in.
 - Later, if the bot says so: fewer snapshots for far entities, a cap per snapshot for crowds,
   confirmed deltas if the game moves to UDP.
 
@@ -541,6 +550,8 @@ out), with Sergio's three choices of that day, on Claude's options:
 | 2026-12-09 | The map editor gets a side panel of sections that open and close, each with its own tools and hints; making and removing floor apart from making and removing entities; a chosen entity or cell shows its properties there | Sergio (after his first run), Claude (the layout) | Sergio |
 | 2026-12-09 | Placed things are told apart by their models: the map draws each as its model seen from above, and the list you place from shows each prefab's model as its icon (initials when it has no model) | Sergio (an icon for each prefab, or the model itself on the map) | Claude, on Sergio's leave ("if needed"): the model, which also gives the icons |
 | 2026-12-09 | Times are stored and sent in UTC, and each browser shows them in its own time zone | Claude (the usual standard), on Sergio's report that the lists showed a time that wasn't his | Claude; for Sergio to confirm |
+| 2026-12-10 | Skills, talents and buffs will share one effects core, in the style of Unreal's Gameplay Ability System (effects with modifiers and tags), built after the jump; the jump comes first, for a social media video | Claude (the research and the core), Sergio (the order) | Sergio |
+| 2026-12-10 | The committed jump: you jump only from the ground and have no control until you land, wherever physics leaves you, so a jump is a bet that a ground attack can punish with a skillshot; jumps are slightly unpredictable by a seeded die whose spread depends on the kind of character (a prefab stat), and later on a jump skill (Sergio chose the die over Claude's "state plus die"); the first video shows the jump alone; bodies only turn about the vertical and never tip over; in the air the aim turns at most a set angle from the body, per prefab (30° to 90°, an owl 180°), and on landing the body faces halfway between the aim and itself. Rejected: a fully rigid body that tumbles (it can fall and not get up) | Sergio ("disruptive": not the jump every game has) | Sergio |
 
 Defaults Claude chose while writing this, for Sergio to confirm or change:
 - Entity ids carry a generation counter (section 4).

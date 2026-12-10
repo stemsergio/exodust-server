@@ -153,8 +153,15 @@ func builtinPrefabs() []PrefabSpec {
 				SpeedMM:         2_000,   // 2 m/s
 				AccelMM:         15_000,  // full speed in 4 ticks (0.13 s)
 				DecelMM:         20_000,  // stopped in 3 ticks (0.1 s); a knockback lasts longer
-				AirControlMilli: 300,     // 30 % of that push in the air
+				AirControlMilli: 300,     // 30 % of that push in the air, falling off a ledge
 				TurnMilliDeg:    720_000, // 720° per second: a half turn in 0.25 s
+				// The committed jump (plan step 12; Claude's defaults, 2026-12-10):
+				// 1 m, give or take 5 %, tilted up to 5°; in the air the aim
+				// turns up to 60° from the body either way.
+				JumpHeightMM:     1_000,
+				JumpSpreadMilli:  50,
+				JumpTiltMilliDeg: 5_000,
+				AirAimMilliDeg:   60_000,
 			},
 		},
 		// A prop: the garden chair, what the game drew for players until 2026-12-04.

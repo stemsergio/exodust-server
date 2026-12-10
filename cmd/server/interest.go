@@ -192,5 +192,9 @@ func changeOf(was, now protocol.Entity) (protocol.Change, bool) {
 		c.Fields |= protocol.ChangedHeading
 		c.Heading = now.Heading
 	}
+	if now.State != was.State {
+		c.Fields |= protocol.ChangedState
+		c.State = now.State
+	}
 	return c, c.Fields != 0
 }

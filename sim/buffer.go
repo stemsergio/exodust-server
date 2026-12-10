@@ -13,18 +13,19 @@ import "math/bits"
 // Each press is used at most once: holding the key down does not repeat the
 // action, you have to press again.
 //
-// Nothing calls takePress yet: the first attack will be the first user.
+// The jump is its first user (jump.go, plan step 12): Space pressed just
+// before landing jumps the moment the Character lands.
 
 // BufferTicks is how long a press waits to be used: 6 ticks = 200 ms at 30 Hz.
 // Longer feels forgiving but "sticky" (actions you'd given up on still come
 // out); shorter feels strict. Tune it when the first attack exists.
 const BufferTicks = 6
 
-// takePress reports whether key k (a single key, like KeyUp) was pressed in the
-// last BufferTicks ticks, this one included, and not used yet. If so, it marks
-// the press as used, so it can't trigger a second action.
+// takePress reports whether key k (a single key, like KeyJump) was pressed in
+// the last BufferTicks ticks, this one included, and not used yet. If so, it
+// marks the press as used, so it can't trigger a second action.
 func takePress(c *Control, k Keys, now int64) bool {
-	bit := bits.TrailingZeros8(uint8(k)) // KeyUp (0b0001) -> 0, KeyRight (0b1000) -> 3
+	bit := bits.TrailingZeros8(uint8(k)) // KeyForward (0b0001) -> 0, KeyJump (0b10000) -> 4
 	pressedAt := c.LastPress[bit]
 	if pressedAt == 0 || now-pressedAt >= BufferTicks {
 		return false // never pressed, already used, or waited too long

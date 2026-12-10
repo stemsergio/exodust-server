@@ -55,6 +55,11 @@ func TestFetchAMapWithPieces(t *testing.T) {
 	if want := (protocol.Prefab{ID: 2, Name: "stone-block", Model: "stone-block"}); len(w.Prefabs) != 2 || w.Prefabs[1] != want {
 		t.Fatalf("got prefabs %+v, want stone-block as id 2", w.Prefabs)
 	}
+	// The Character jumps: its aim in the air, 60° (2³² × 60 / 360, rounded
+	// down), goes to the browsers for their cameras (plan step 12).
+	if got := w.Prefabs[0].AirAim; got != 715_827_882 {
+		t.Fatalf("the Character's aim in the air reads as %d, want 60° (715 827 882)", got)
+	}
 }
 
 func TestTheBuiltInZHasNoPieces(t *testing.T) {

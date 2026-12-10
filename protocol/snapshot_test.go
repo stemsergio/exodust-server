@@ -14,7 +14,7 @@ func sample() Snapshot {
 		Tick:     123456,
 		Keyframe: true,
 		Entered: []Entity{
-			{ID: 1<<20 | 1, Prefab: 1, X: -3000, Y: 1500, Z: 0, Heading: 1 << 15, Player: 7},
+			{ID: 1<<20 | 1, Prefab: 1, X: -3000, Y: 1500, Z: 0, Heading: 1 << 15, Player: 7, State: StateJumping},
 			{ID: 2, Prefab: 2, X: 500_000, Y: -500_000, Z: 992, Heading: 65535},
 		},
 		Changed: []Change{
@@ -22,6 +22,8 @@ func sample() Snapshot {
 			{ID: 4, Fields: ChangedZ, Z: -10_000},
 			{ID: 5, Fields: ChangedHeading, Heading: 1 << 14},
 			{ID: 6, Fields: ChangedXY | ChangedZ | ChangedHeading, X: 1, Y: 2, Z: 3, Heading: 4},
+			{ID: 7, Fields: ChangedState, State: StateJumping},
+			{ID: 10, Fields: ChangedXY | ChangedZ | ChangedHeading | ChangedState, X: 1, Y: 2, Z: 3, Heading: 4, State: StateNone},
 		},
 		Left: []uint32{8, 9},
 	}
@@ -56,8 +58,8 @@ func TestSizes(t *testing.T) {
 		t.Errorf("one walking entity is %d bytes, want 26", n)
 	}
 	enter := Snapshot{Entered: []Entity{{ID: 1}}}
-	if n := len(encode(t, enter)); n != 13+24 {
-		t.Errorf("one entering entity is %d bytes, want 37", n)
+	if n := len(encode(t, enter)); n != 13+25 {
+		t.Errorf("one entering entity is %d bytes, want 38", n)
 	}
 }
 
@@ -93,7 +95,7 @@ func TestBadSnapshotsAreErrors(t *testing.T) {
 		"another kind":    changed(0, 2),
 		"an unknown flag": changed(6, 2),
 		// The change's fields: after kind, version, tick, flags, two counts (11 bytes) and its id (4).
-		"an unknown field": changed(15, ChangedXY|8),
+		"an unknown field": changed(15, ChangedXY|16),
 		"a byte too many":  append(append([]byte(nil), good...), 0),
 		"nothing at all":   nil,
 		"a huge count":     {KindSnapshot, Version, 0, 0, 0, 0, 0, 0xff, 0xff},

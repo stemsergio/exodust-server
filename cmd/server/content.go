@@ -163,6 +163,10 @@ type moverDoc struct {
 	Deceleration json.Number `json:"deceleration"` // m/s²
 	AirControl   json.Number `json:"airControl"`   // 0 to 1
 	TurnRate     json.Number `json:"turnRate"`     // degrees per second
+	JumpHeight   json.Number `json:"jumpHeight"`   // m; 0 or missing: it can't jump
+	JumpSpread   json.Number `json:"jumpSpread"`   // 0 to 0.5: the share of the height the die adds or takes
+	JumpTilt     json.Number `json:"jumpTilt"`     // degrees: how far the die tilts a jump
+	AirAim       json.Number `json:"airAim"`       // degrees: how far the aim turns from the body in a jump, each way
 }
 
 // contentSpec turns exodustWeb's answer into the design sim checks and plays,
@@ -277,6 +281,11 @@ func (p prefabEntry) spec() (sim.PrefabSpec, error) {
 			DecelMM:         r.milli(m.Deceleration, "mover", "deceleration", required),
 			AirControlMilli: r.milli(m.AirControl, "mover", "airControl", optional),
 			TurnMilliDeg:    r.milli(m.TurnRate, "mover", "turnRate", optional),
+
+			JumpHeightMM:     r.milli(m.JumpHeight, "mover", "jumpHeight", optional),
+			JumpSpreadMilli:  r.milli(m.JumpSpread, "mover", "jumpSpread", optional),
+			JumpTiltMilliDeg: r.milli(m.JumpTilt, "mover", "jumpTilt", optional),
+			AirAimMilliDeg:   r.milli(m.AirAim, "mover", "airAim", optional),
 		}
 	}
 	return ps, r.err

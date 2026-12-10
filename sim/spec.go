@@ -46,6 +46,10 @@ const (
 	minAccelMM, maxAccelMM   = 100, 1_000_000   // 0.1 to 1 000 m/s²
 	maxTurnMilliDeg          = 3_600_000        // 3 600°/s: 120° per tick, well below half a turn
 	fullTurnMilliDeg         = 360_000          // a heading goes from 0 up to this
+	halfTurnMilliDeg         = 180_000          // the aim in the air: 180° is no limit
+	maxJumpHeightMM          = 20_000           // 20 m: above it, the speed cap would cut the jump short
+	maxJumpSpreadMilli       = 500              // the die makes a jump at most half again, or half as high
+	maxJumpTiltMilliDeg      = 45_000           // the die tilts a jump at most 45° from straight up
 	maxPlacedZMM             = edgeCeilMM       // above it, the world edge removes things
 	maxCoordinateMM          = MaxSideMM        // no map point is further than this from the origin
 	southFacing              = physics.HalfTurn // how prefabs are made, as their models are
@@ -109,8 +113,15 @@ type MoverSpec struct {
 	SpeedMM         int64 // top speed, mm per second
 	AccelMM         int64 // speeding up, mm per second²
 	DecelMM         int64 // stopping on the ground, mm per second²
-	AirControlMilli int64 // thousandths of that push kept in the air
+	AirControlMilli int64 // thousandths of that push kept in the air (falling, not jumping: a jump is committed)
 	TurnMilliDeg    int64 // turning to face where it walks, thousandths of a degree per second
+
+	// The jump (jump.go; since plan step 12, 2026-12-10). A height of 0: it
+	// can't jump.
+	JumpHeightMM     int64 // how high, before the die
+	JumpSpreadMilli  int64 // thousandths of the height the die adds or takes, at most
+	JumpTiltMilliDeg int64 // the die tilts the jump up to this, thousandths of a degree
+	AirAimMilliDeg   int64 // in a jump, the aim turns at most this far from the body, each way; 180 000: no limit
 }
 
 // SpawnSpec is a point where players appear: a position on the floor and the
@@ -457,6 +468,14 @@ func (m MoverSpec) build() (Mover, error) {
 		return Mover{}, fmt.Errorf("air control is 0 to 1000 thousandths, not %d", m.AirControlMilli)
 	case m.TurnMilliDeg < 0 || m.TurnMilliDeg > maxTurnMilliDeg:
 		return Mover{}, fmt.Errorf("the turn rate is 0 to %d thousandths of a degree per second, not %d", maxTurnMilliDeg, m.TurnMilliDeg)
+	case m.JumpHeightMM < 0 || m.JumpHeightMM > maxJumpHeightMM:
+		return Mover{}, fmt.Errorf("the jump height is 0 to %d mm, not %d", maxJumpHeightMM, m.JumpHeightMM)
+	case m.JumpSpreadMilli < 0 || m.JumpSpreadMilli > maxJumpSpreadMilli:
+		return Mover{}, fmt.Errorf("the jump's spread is 0 to %d thousandths, not %d", maxJumpSpreadMilli, m.JumpSpreadMilli)
+	case m.JumpTiltMilliDeg < 0 || m.JumpTiltMilliDeg > maxJumpTiltMilliDeg:
+		return Mover{}, fmt.Errorf("the jump's tilt is 0 to %d thousandths of a degree, not %d", maxJumpTiltMilliDeg, m.JumpTiltMilliDeg)
+	case m.AirAimMilliDeg < 0 || m.AirAimMilliDeg > halfTurnMilliDeg:
+		return Mover{}, fmt.Errorf("the aim in the air is 0 to %d thousandths of a degree, not %d", halfTurnMilliDeg, m.AirAimMilliDeg)
 	}
 	return Mover{
 		Walk: physics.Walker{
@@ -472,6 +491,13 @@ func (m MoverSpec) build() (Mover, error) {
 		// division: 720 000 (720°/s) -> 24° per tick. At most 3 600 000 x 2³²,
 		// far inside an int64.
 		TurnRate: physics.Angle(m.TurnMilliDeg << 32 / (fullTurnMilliDeg * TickRate)),
+		Jump: Jump{
+			Height: physics.FromMM(m.JumpHeightMM),
+			Spread: physics.FromMM(m.JumpSpreadMilli), // thousandths, like millimetres: 50 -> 0.05
+			Tilt:   physics.Angle(m.JumpTiltMilliDeg << 32 / fullTurnMilliDeg),
+			// 180° is a half turn, 1 << 31, which an Angle holds exactly.
+			AirAim: physics.Angle(m.AirAimMilliDeg << 32 / fullTurnMilliDeg),
+		},
 	}, nil
 }
 
