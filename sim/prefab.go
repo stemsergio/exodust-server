@@ -53,6 +53,7 @@ type Content struct {
 	Spawns    []Spawn     // where players appear, taking turns; never empty
 	Placed    []Placement // the entities the world starts with
 	Pieces    []Piece     // the map's pieces, for the clients to draw (pieces.go)
+	Areas     []Area      // the map's areas (areas.go); nothing uses them yet
 
 	// static is what physics moves bodies against: the level, and the boxes
 	// of the pieces, baked in once by NewContent (pieces.go).
@@ -153,7 +154,7 @@ func builtinPrefabs() []PrefabSpec {
 				SpeedMM:         2_000,   // 2 m/s
 				AccelMM:         15_000,  // full speed in 4 ticks (0.13 s)
 				DecelMM:         20_000,  // stopped in 3 ticks (0.1 s); a knockback lasts longer
-				AirControlMilli: 300,     // 30 % of that push in the air, falling off a ledge
+				AirControlMilli: 300,     // 30 % of that push in the air: unused since every fall is committed (2026-12-11)
 				TurnMilliDeg:    720_000, // 720° per second: a half turn in 0.25 s
 				// The committed jump (plan step 12; Claude's defaults, 2026-12-10):
 				// 1 m, give or take 5 %, tilted up to 5°; in the air the aim
@@ -162,6 +163,16 @@ func builtinPrefabs() []PrefabSpec {
 				JumpSpreadMilli:  50,
 				JumpTiltMilliDeg: 5_000,
 				AirAimMilliDeg:   60_000,
+				// The landing (known bug 21; Claude's defaults, 2026-12-11, for
+				// Sergio to test both styles): Dynamic, which Claude
+				// recommended; a classic landing of 0.1 s, a dynamic grip of
+				// 0.2 s, braced braking of 60 m/s² (2 m/s a tick), and a press
+				// of Space waiting 0.2 s, as the input buffer always did.
+				JumpBufferMilli:  200,
+				Landing:          "dynamic",
+				LandingTimeMilli: 100,
+				LandingGripMilli: 200,
+				BraceDecelMM:     60_000,
 			},
 		},
 		// A prop: the garden chair, what the game drew for players until 2026-12-04.

@@ -25,9 +25,17 @@ const BufferTicks = 6
 // the last BufferTicks ticks, this one included, and not used yet. If so, it
 // marks the press as used, so it can't trigger a second action.
 func takePress(c *Control, k Keys, now int64) bool {
+	return takePressWithin(c, k, now, BufferTicks)
+}
+
+// takePressWithin is takePress with a window of its own, in ticks: the jump's
+// comes from its prefab since 2026-12-11 (Sergio's test of the jump buffer,
+// Jump.Buffer). A window under 1 counts as 1: a press always counts on its
+// own tick.
+func takePressWithin(c *Control, k Keys, now, window int64) bool {
 	bit := bits.TrailingZeros8(uint8(k)) // KeyForward (0b0001) -> 0, KeyJump (0b10000) -> 4
 	pressedAt := c.LastPress[bit]
-	if pressedAt == 0 || now-pressedAt >= BufferTicks {
+	if pressedAt == 0 || now-pressedAt >= max(window, 1) {
 		return false // never pressed, already used, or waited too long
 	}
 	c.LastPress[bit] = 0

@@ -23,6 +23,13 @@
 > - Updated by Claude on 2026-12-06: `pieces.go`, the map's pieces baked into the static world
 >   (Sergio's choices that day, on Claude's options: baked, and a piece is a kind of prefab); their
 >   limits are Claude's defaults (`../ARCHITECTURE.md` section 13).
+> - Updated by Claude on 2026-12-11, writing the fixes of exodustWeb's known bugs: "Today"'s
+>   movement and walls. Endless walls and committed falls are Sergio's decisions; facing where the
+>   player looks is Claude's reading of Sergio's bug 4, to confirm. Later that day: `world.go`'s
+>   levels and wall runs and the new `areas.go` (map documents version 3, the layered grid Sergio
+>   chose that day on Claude's options in `../MAPS.md`); `jump.go`, missing from "Files" since
+>   2026-12-10; and the landing styles in "Today" (known bug 21: Sergio asked for both, Classic,
+>   Claude's, and Dynamic, his, to test).
 
 The game: entities made from prefabs, their components, and the systems that run on them one
 tick at a time. `Tick(content, state, inputs)` changes the state in place. The design is in
@@ -63,13 +70,18 @@ Files:
   checks it against sim's own limits and turns it into a `Content`; `facing`, which turns a box
   collider to face its entity's heading.
 - `move.go`: phases 2 and 3: held keys and yaw → the way to walk → `physics.Walk` (the character
-  controller) and the heading turned toward it; then every body → `physics.Space.Step` →
-  positions and velocities back, and who stands on something; `physicsConfig`, the engine's
-  settings for the game.
+  controller), and the heading turned toward the yaw; then every body → `physics.Space.Step` →
+  positions and velocities back, who stands on something, and who is in the air;
+  `physicsConfig`, the engine's settings for the game.
 - `rules.go`: phase 5, the world rules: today the world edge.
 - `world.go`: the `Level`, built from the map's grid: its walls and its floor, the grid's part of
-  the static world.
-- `buffer.go`: the input buffer (`takePress`).
+  the static world; since map documents version 3, each cell's level (a raised cell is a solid
+  block with cliffs) and the wall runs (`../MAPS.md`).
+- `areas.go`: the map's areas (version 3): checked and kept in the `Content`; nothing uses them yet.
+- `jump.go`: the committed jump (plan step 12): its die, and the aim kept within its limit in the
+  air. The landing that leads to the next jump is `steer`'s, in `move.go`.
+- `buffer.go`: the input buffer (`takePress`; `takePressWithin`, for the jump's buffer of its
+  prefab).
 
 Today (plan step 6, 2026-12-05; none of it run yet):
 - Prefabs and maps come from exodustWeb's game maker as design data, which `NewContent` checks:
@@ -86,11 +98,19 @@ Today (plan step 6, 2026-12-05; none of it run yet):
   exodustWeb, later).
 - Movement: forward, back, left and right are relative to where the player looks (their yaw).
   The character controller (`Mover` + `physics.Walk`) gets a Character to 2 m/s in 4 ticks and
-  stops it in 3; it never cancels a push, and in the air it controls only 30 %. Characters turn
-  to face where they walk, 720° per second. Gravity holds them on the floor; walls stop them by an
-  exact sweep, and they block each other and the chair, pushing by mass.
-- The world edge brings a Character that leaves the map (or falls 10 m) back to a spawn point, and
-  removes anything else.
+  stops it in 3; it never cancels a push. On the ground Characters turn to face where their player
+  looks, 720° per second, keys or not (since 2026-12-11; until then they faced where they walked).
+  In the air, jumping or falling, they have no control until they land (`Mover.Airborne`; falls
+  since 2026-12-11). Gravity holds them on the floor; walls stop them by an exact sweep, and they
+  block each other and the chair, pushing by mass.
+- Landing (since 2026-12-11, known bug 21; not run yet): two styles per prefab, for Sergio to
+  test. Classic stands a moment on the ground before the next jump; Dynamic jumps at once after a
+  burst of what the legs and the ground would have done, and braces on `KeyBrace` (feet planted,
+  braking hard, `Mover.Braking` while it still slides). How long a press of Space
+  waits is the prefab's (`Jump.Buffer`).
+- The map's walls have no end (since 2026-12-11): nothing that collides leaves the map. The world
+  edge still brings a Character that is outside it (or 10 m under the floor) back to a spawn
+  point, and removes anything else.
 - Solid walls always block: the per-map collisions switch went away in step 6.
 - NPCs (step 7) are placed entities with a Control that no player drives: brains in the server
   (`../cmd/server/brains.go`) send them the same `Hold` inputs players send, addressed to the

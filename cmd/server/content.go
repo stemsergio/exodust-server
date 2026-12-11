@@ -28,8 +28,12 @@ import (
 
 const (
 	// The document versions this server reads. A newer one means exodustWeb
-	// changed a format: update this file first.
-	mapSchemaVersion    = 2
+	// changed a format: update this file first. Maps: version 3 since
+	// 2026-12-11 (the layered grid, ../../MAPS.md); version 2, the same
+	// without levels, wall runs and areas, still reads (exodustWeb upgrades
+	// what it sends, but a server may meet a site from before).
+	minMapSchemaVersion = 2
+	mapSchemaVersion    = 3
 	prefabSchemaVersion = 1
 )
 
@@ -45,6 +49,58 @@ type mapDocument struct {
 	Spawns        []spawnDoc  `json:"spawns"`
 	Entities      []entityDoc `json:"entities"`
 	Pieces        []pieceDoc  `json:"pieces"` // since 2026-12-06 (sim/pieces.go); an optional field, so still version 2
+
+	// Since version 3 (2026-12-11), all optional: each cell's level (rows of
+	// sim.LevelDigits, like the floor's), the wall runs, and the areas.
+	Levels []string  `json:"levels"`
+	Walls  []wallDoc `json:"walls"`
+	Areas  []areaDoc `json:"areas"`
+}
+
+// wallDoc is a wall run: from (x1, y1) to (x2, y2), corners of the grid in
+// metres, rising height metres above the higher floor beside it, or endless.
+type wallDoc struct {
+	X1      json.Number `json:"x1"`
+	Y1      json.Number `json:"y1"`
+	X2      json.Number `json:"x2"`
+	Y2      json.Number `json:"y2"`
+	Height  json.Number `json:"height"`
+	Endless bool        `json:"endless"`
+}
+
+// areaDoc is an area (sim/areas.go): its centre in metres, and a rectangle's
+// width and depth or a circle's radius.
+type areaDoc struct {
+	Name   string      `json:"name"`
+	Kind   string      `json:"kind"`  // "spawn", "goal" or "trigger"
+	Shape  string      `json:"shape"` // "rect" or "circle"
+	X      json.Number `json:"x"`
+	Y      json.Number `json:"y"`
+	Width  json.Number `json:"width"`
+	Depth  json.Number `json:"depth"`
+	Radius json.Number `json:"radius"`
+}
+
+// levelConfig reads the map's grid, levels and wall runs into what
+// sim.NewLevel builds and checks.
+func (d mapDocument) levelConfig() (sim.LevelConfig, error) {
+	cfg := sim.LevelConfig{Rows: d.Floor, CellMM: d.CellSizeMM, Levels: d.Levels}
+	var r reader
+	for i, w := range d.Walls {
+		what := fmt.Sprintf("wall run %d", i+1)
+		ws := sim.WallSpec{
+			X1MM:    r.milli(w.X1, what, "x1", required),
+			Y1MM:    r.milli(w.Y1, what, "y1", required),
+			X2MM:    r.milli(w.X2, what, "x2", required),
+			Y2MM:    r.milli(w.Y2, what, "y2", required),
+			Endless: w.Endless,
+		}
+		if !w.Endless {
+			ws.HeightMM = r.milli(w.Height, what, "height", required)
+		}
+		cfg.Walls = append(cfg.Walls, ws)
+	}
+	return cfg, r.err
 }
 
 // pieceDoc is a piece the map places: its prefab's name, where (metres; z up
@@ -167,6 +223,13 @@ type moverDoc struct {
 	JumpSpread   json.Number `json:"jumpSpread"`   // 0 to 0.5: the share of the height the die adds or takes
 	JumpTilt     json.Number `json:"jumpTilt"`     // degrees: how far the die tilts a jump
 	AirAim       json.Number `json:"airAim"`       // degrees: how far the aim turns from the body in a jump, each way
+	JumpBuffer   json.Number `json:"jumpBuffer"`   // s: how long a press of Space waits to be used (since 2026-12-11)
+
+	// The landing (since 2026-12-11, known bug 21; sim/components.go).
+	Landing     string      `json:"landing"`     // "classic" or "dynamic"
+	LandingTime json.Number `json:"landingTime"` // s: classic, on the ground before the next jump
+	LandingGrip json.Number `json:"landingGrip"` // s: dynamic, of legs and ground a jump right after landing gets
+	BraceDecel  json.Number `json:"braceDecel"`  // m/s²: dynamic, how hard bracing brakes; 0: it can't brace
 }
 
 // contentSpec turns exodustWeb's answer into the design sim checks and plays,
@@ -217,6 +280,23 @@ func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
 			ps.Visible, ps.Active = o.Visible, o.Active
 		}
 		spec.Pieces = append(spec.Pieces, ps)
+	}
+	for i, ar := range a.Document.Areas {
+		what := fmt.Sprintf("area %d", i+1)
+		as := sim.AreaSpec{
+			Name:  ar.Name,
+			Kind:  ar.Kind,
+			Shape: ar.Shape,
+			XMM:   r.milli(ar.X, what, "x", required),
+			YMM:   r.milli(ar.Y, what, "y", required),
+		}
+		if ar.Shape == "circle" { // another shape: sim refuses it, by name
+			as.RadiusMM = r.milli(ar.Radius, what, "radius", required)
+		} else {
+			as.WidthMM = r.milli(ar.Width, what, "width", required)
+			as.DepthMM = r.milli(ar.Depth, what, "depth", required)
+		}
+		spec.Areas = append(spec.Areas, as)
 	}
 	return spec, r.err
 }
@@ -286,6 +366,12 @@ func (p prefabEntry) spec() (sim.PrefabSpec, error) {
 			JumpSpreadMilli:  r.milli(m.JumpSpread, "mover", "jumpSpread", optional),
 			JumpTiltMilliDeg: r.milli(m.JumpTilt, "mover", "jumpTilt", optional),
 			AirAimMilliDeg:   r.milli(m.AirAim, "mover", "airAim", optional),
+			JumpBufferMilli:  r.milli(m.JumpBuffer, "mover", "jumpBuffer", optional),
+
+			Landing:          m.Landing,
+			LandingTimeMilli: r.milli(m.LandingTime, "mover", "landingTime", optional),
+			LandingGripMilli: r.milli(m.LandingGrip, "mover", "landingGrip", optional),
+			BraceDecelMM:     r.milli(m.BraceDecel, "mover", "braceDecel", optional),
 		}
 	}
 	return ps, r.err

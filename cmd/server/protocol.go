@@ -4,7 +4,9 @@ package main
 // messages into sim's inputs. The messages themselves (their fields, the
 // binary snapshot, the closing codes) are defined once, in package protocol
 // (../../protocol), which the browser and the load bot read too. Since
-// 2026-12-10 (the jump, plan step 12): protocol version 6.
+// 2026-12-10 (the jump, plan step 12): protocol version 6; since 2026-12-11
+// (known bugs 3 and 4): version 7, the same messages with new meanings;
+// version 8 the map's levels and walls, and version 9 the brace.
 
 import (
 	"encoding/json"
@@ -43,6 +45,9 @@ func keysOf(in protocol.Input) sim.Keys {
 	if in.Jump {
 		k |= sim.KeyJump
 	}
+	if in.Brace {
+		k |= sim.KeyBrace
+	}
 	return k
 }
 
@@ -78,6 +83,9 @@ func encodeWelcome(id sim.PlayerID, m playedMap) ([]byte, error) {
 		if p.Mover != nil && p.Mover.Jump.Height > 0 {
 			pf.AirAim = uint32(p.Mover.Jump.AirAim)
 		}
+		if p.Mover != nil && p.Mover.Landing.Style != sim.LandingClassic && p.Mover.Landing.Brace > 0 {
+			pf.Brace = true // phones show the Brace button
+		}
 		prefabs = append(prefabs, pf)
 	}
 	return json.Marshal(welcomeMessage{
@@ -92,8 +100,9 @@ func encodeWelcome(id sim.PlayerID, m playedMap) ([]byte, error) {
 }
 
 // encodeMap encodes the welcome's "map" for map name, playing c: its grid,
-// and the pieces clients draw (the invisible ones only collide, so they stay
-// here). Done once per map, when it loads.
+// its levels and wall runs (since protocol version 8), and the pieces clients
+// draw (the invisible ones only collide, so they stay here). Done once per
+// map, when it loads.
 func encodeMap(name string, c *sim.Content) (json.RawMessage, error) {
 	pieces := make([][5]int32, 0, len(c.Pieces))
 	for _, p := range c.Pieces {
@@ -103,7 +112,22 @@ func encodeMap(name string, c *sim.Content) (json.RawMessage, error) {
 		turns := int32(p.Heading / physics.QuarterTurn) // pieces face exact quarter turns: 0 north to 3 west
 		pieces = append(pieces, [5]int32{int32(p.Prefab), millimetres(p.Pos.X), millimetres(p.Pos.Y), millimetres(p.Pos.Z), turns})
 	}
-	return json.Marshal(protocol.Map{Name: name, CellMM: c.Level.CellMM(), Floor: c.Level.Rows(), Pieces: pieces})
+	var walls [][5]int32
+	for _, w := range c.Level.WallRuns() {
+		height := int32(w.HeightMM) // a map is at most 1 km a side, and a wall 100 m high: an int32 holds them
+		if w.Endless {
+			height = 0
+		}
+		walls = append(walls, [5]int32{int32(w.X1MM), int32(w.Y1MM), int32(w.X2MM), int32(w.Y2MM), height})
+	}
+	return json.Marshal(protocol.Map{
+		Name:   name,
+		CellMM: c.Level.CellMM(),
+		Floor:  c.Level.Rows(),
+		Levels: c.Level.LevelRows(),
+		Walls:  walls,
+		Pieces: pieces,
+	})
 }
 
 // entityOf is what clients see of an entity: its position in whole
@@ -118,8 +142,11 @@ func entityOf(v sim.EntityView) protocol.Entity {
 		Heading: uint16(v.Heading >> 16),
 		Player:  uint32(v.Player),
 	}
-	if v.Jumping {
-		e.State = protocol.StateJumping
+	switch {
+	case v.Airborne:
+		e.State = protocol.StateAirborne
+	case v.Braking:
+		e.State = protocol.StateBraking
 	}
 	return e
 }

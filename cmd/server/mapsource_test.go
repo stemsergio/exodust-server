@@ -26,7 +26,8 @@ const (
 		"control":{},
 		"visual":{"model":"keshin-chibi","visible":true},
 		"mover":{"speed":2,"acceleration":15,"deceleration":20,"airControl":0.3,"turnRate":720,
-		         "jumpHeight":1,"jumpSpread":0.05,"jumpTilt":5,"airAim":60}}}`
+		         "jumpHeight":1,"jumpSpread":0.05,"jumpTilt":5,"airAim":60,"jumpBuffer":0.2,
+		         "landing":"dynamic","landingTime":0.1,"landingGrip":0.2,"braceDecel":60}}}`
 	gardenChairJSON = `{"name":"garden-chair","revision":4,"document":{"schemaVersion":1,
 		"body":{"mode":"static","gravity":false},
 		"collider":{"shape":"box","west":-0.288,"east":0.288,"south":-0.24,"north":0.363,"bottom":0,"top":0.992,
@@ -181,7 +182,21 @@ func TestFetchRefusesBadAnswers(t *testing.T) {
 		{"older document version", http.StatusOK,
 			`{"name":"X","document":{"schemaVersion":1,"cellSizeMm":5000,"width":1,"depth":1,"floor":["#"]},"prefabs":[` + characterJSON + `]}`, testKey},
 		{"newer document version", http.StatusOK,
-			`{"name":"X","document":{"schemaVersion":3,"cellSizeMm":5000,"width":1,"depth":1,"floor":["#"]},"prefabs":[` + characterJSON + `]}`, testKey},
+			`{"name":"X","document":{"schemaVersion":4,"cellSizeMm":5000,"width":1,"depth":1,"floor":["#"]},"prefabs":[` + characterJSON + `]}`, testKey},
+		{"a level that isn't one", http.StatusOK, mapJSON(oneCell + `,"levels":["?"]`), testKey},
+		{"levels of another size", http.StatusOK, mapJSON(oneCell + `,"levels":["00"]`), testKey},
+		{"a half cell, not played yet", http.StatusOK, mapJSON(`"width":1,"depth":1,"floor":["7"]`), testKey},
+		{"a wall off the corners", http.StatusOK,
+			mapJSON(oneCell + `,"walls":[{"x1":-2.5,"y1":1,"x2":2.5,"y2":1,"height":1}]`), testKey},
+		{"a diagonal wall", http.StatusOK,
+			mapJSON(oneCell + `,"walls":[{"x1":-2.5,"y1":2.5,"x2":2.5,"y2":-2.5,"height":1}]`), testKey},
+		{"a wall without a height", http.StatusOK,
+			mapJSON(oneCell + `,"walls":[{"x1":-2.5,"y1":2.5,"x2":2.5,"y2":2.5}]`), testKey},
+		{"an area of no known kind", http.StatusOK,
+			mapJSON(oneCell + `,"areas":[{"name":"a","kind":"lava","shape":"rect","x":0,"y":0,"width":1,"depth":1}]`), testKey},
+		{"two areas with one name", http.StatusOK,
+			mapJSON(oneCell + `,"areas":[{"name":"a","kind":"goal","shape":"circle","x":0,"y":0,"radius":1},` +
+				`{"name":"a","kind":"goal","shape":"circle","x":1,"y":0,"radius":1}]`), testKey},
 		{"size and floor disagree", http.StatusOK, mapJSON(`"width":2,"depth":1,"floor":["#"]`), testKey},
 		{"broken grid", http.StatusOK, mapJSON(`"width":1,"depth":1,"floor":["x"]`), testKey},
 		{"no seats", http.StatusOK, mapJSON(oneCell + `,"maxPlayers":0`), testKey},
@@ -204,6 +219,44 @@ func TestFetchRefusesBadAnswers(t *testing.T) {
 		_, _, err := newMapSource(srv.URL, tc.key, 1).fetch("")
 		if err == nil || errors.Is(err, errNoWorldMap) {
 			t.Errorf("%s: got %v, want a failed check (not \"no world map\")", tc.name, err)
+		}
+	}
+}
+
+// A version 3 map (2026-12-11, ../../MAPS.md): the Z with cell 0,1 raised 1 m
+// (level 4), a 1.5 m wall run along y = 0 under cell 0,0, an endless one along
+// x = 2.5 between cells 0,1 and 0,2, a goal area, a spawn point on the raised
+// cell and a chair on it 0.5 m up: both stand on its floor.
+func TestFetchAVersion3Map(t *testing.T) {
+	body := `{"id":9,"name":"Steps","revision":1,
+		"document":{"schemaVersion":3,"cellSizeMm":5000,"width":3,"depth":2,"floor":["##.",".##"],
+		            "levels":["040","000"],
+		            "walls":[{"x1":-7.5,"y1":0,"x2":-2.5,"y2":0,"height":1.5},
+		                     {"x1":2.5,"y1":5,"x2":2.5,"y2":0,"endless":true}],
+		            "areas":[{"name":"exit","kind":"goal","shape":"circle","x":5,"y":-2.5,"radius":2}],
+		            "spawns":[{"x":0,"y":2.5,"heading":90}],
+		            "entities":[{"prefab":"garden-chair","x":1,"y":2.5,"z":0.5,"heading":180}]},
+		"prefabs":[` + characterJSON + `,` + gardenChairJSON + `]}`
+	srv := fakeExodustWeb(t, http.StatusOK, "", body)
+	m, _, err := newMapSource(srv.URL, testKey, 1).fetch("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := m.content
+	if got := c.Spawns[0].Pos.Z; got != physics.FromMM(1000) {
+		t.Errorf("the spawn point on the raised cell stands at %d raw, want its floor at 1 m", got)
+	}
+	if got := c.Placed[0].Pos.Z; got != physics.FromMM(1500) {
+		t.Errorf("the chair 0.5 m above the raised cell is at %d raw, want 1.5 m", got)
+	}
+	if len(c.Areas) != 1 || c.Areas[0].Name != "exit" || c.Areas[0].Kind != sim.AreaGoal || !c.Areas[0].Circle {
+		t.Errorf("got areas %+v, want the goal circle \"exit\"", c.Areas)
+	}
+	// The welcome carries the levels and the wall runs, for drawing.
+	welcome := string(m.mapJSON)
+	for _, want := range []string{`"levels":["040","000"]`, `"walls":[[-7500,0,-2500,0,1500],[2500,5000,2500,0,0]]`} {
+		if !strings.Contains(welcome, want) {
+			t.Errorf("the welcome's map %s lacks %s", welcome, want)
 		}
 	}
 }

@@ -13,7 +13,16 @@
 // where you look; 4 (step 9), binary snapshots that carry only what changed
 // near your Character; 5 (2026-12-06, leak 2), the map's pieces in the
 // welcome; 6 (2026-12-10, plan step 12), the jump: the jump key, each
-// entity's state (jumping or not) and each prefab's aim in the air.
+// entity's state (jumping or not) and each prefab's aim in the air; 7
+// (2026-12-11, known bugs 3 and 4 in exodustWeb's KNOWN_BUGS.md), the same
+// messages with new meanings: on the ground a body faces where its driver
+// looks ("yaw"), so a phone sends the way its stick points as the yaw, with
+// forward held; and state 1 is any time in the air, a fall as much as a jump;
+// 8 (2026-12-11, map documents version 3), the map's levels and wall runs in
+// the welcome; 9 (2026-12-11, known bug 21: the landing styles), the "brace"
+// key in inputs (Ctrl or C), state 2 (braking: braced and still sliding,
+// which clients mark on the floor), and each prefab that braces saying so in
+// the welcome.
 //
 // Every message carries the version: JSON ones as "v", binary ones in their
 // second byte. A page from before an update speaks an older one: the server
@@ -24,16 +33,23 @@
 //	first message  the token from exodustWeb (a JWT signed with the key both
 //	               share, issued by TokenIssuer for TokenAudience)
 //	then           Input, as JSON:
-//	               {"v":6,"type":"input","seq":17,"forward":true,"back":false,
-//	                "left":false,"right":true,"jump":false,"yaw":1073741824}
+//	               {"v":9,"type":"input","seq":17,"forward":true,"back":false,
+//	                "left":false,"right":true,"jump":false,"brace":false,"yaw":1073741824}
 //	               every time the held keys change, and while the camera turns
 //	               (at most once per tick). forward, back, left and right are
 //	               W, S, A and D, relative to "yaw": where the player looks, a
 //	               compass heading where a full turn is 2^32
-//	               (../COORDINATES.md). "jump" is Space: what counts is each
+//	               (../COORDINATES.md). On the ground the body turns to face
+//	               the yaw, so A and D walk sideways and S walks backwards; a
+//	               page whose camera can't turn (a phone's) sends where its
+//	               stick points as the yaw, with forward held. A page sends
+//	               nothing until its Character has shown up, and then starts
+//	               from the way it faces, so a new Character doesn't turn
+//	               before its player does. "jump" is Space: what counts is each
 //	               press (up, then down), so a page sends it down and then up
-//	               again, each as its own message. A missing field means
-//	               false, or north.
+//	               again, each as its own message. "brace" (since version 9)
+//	               is held: the feet planted, braking hard, for a prefab with
+//	               the Dynamic landing. A missing field means false, or north.
 //	               "seq" numbers the inputs of a connection 1, 2, 3…; an input
 //	               whose seq is not above the last one is dropped (0: not
 //	               numbered, as when typed by hand in the page's console).
@@ -42,28 +58,40 @@
 // Server -> client:
 //
 //	Welcome, as JSON text, once, after the token is accepted:
-//	  {"v":6,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
+//	  {"v":9,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
 //	   "map":{"name":"Arena","cellMm":5000,"floor":["##.",".##"],
-//	          "pieces":[[3,-5000,2500,0,2],[3,0,2500,0,1]]},
-//	   "prefabs":[{"id":1,"name":"character","model":"keshin-chibi","airAim":715827882},
+//	          "levels":["040","000"],"walls":[[-7500,0,-2500,0,1500],[2500,5000,2500,0,0]],
+//	          "pieces":[[3,-5000,2500,0,2],[3,0,2500,1000,1]]},
+//	   "prefabs":[{"id":1,"name":"character","model":"keshin-chibi","airAim":715827882,"brace":true},
 //	              {"id":2,"name":"garden-chair","model":"garden-chair"},
 //	              {"id":3,"name":"stone-block","model":"stone-block"}]}
 //	  "you" is your player number: the entity whose player is "you" is yours.
 //	  "snapshotRate" is how many snapshots come per second. "map" is the grid
 //	  being played, for drawing (row 0 is the north edge; "#" floor, "."
 //	  empty), and its pieces: the static props it is built from, which never
-//	  change and never come in snapshots. Each piece is [prefab, x, y, z,
-//	  turns]: a prefab id from "prefabs", where it stands in whole millimetres,
-//	  and which way it faces in quarter turns clockwise from north (0 north, 1
-//	  east, 2 south, 3 west). Only the pieces clients draw are listed; their
-//	  collisions are the server's. "prefabs" says what each prefab is drawn
+//	  change and never come in snapshots. "levels" (since version 8; left out
+//	  when every cell is at level 0) gives each cell's level in rows like the
+//	  floor's, one character per cell from "0123456789", then "a" to "z" and
+//	  "A" to "Z" (levels 0 to 61), each level a quarter metre: a raised cell is
+//	  a solid block up to its level. "walls" (since version 8; left out when
+//	  there are none) are the wall runs, each [x1, y1, x2, y2, height] in whole
+//	  millimetres: two corners of the grid, and how far it rises above the
+//	  higher floor beside it, 0 for an endless wall (drawn like the map's
+//	  edges). Each piece is [prefab, x, y, z, turns]: a prefab id from
+//	  "prefabs", where it stands in whole millimetres (z from the ground plane:
+//	  on a raised cell it includes the cell's level), and which way it faces in
+//	  quarter turns clockwise from north (0 north, 1 east, 2 south, 3 west).
+//	  Only the pieces clients draw are listed; their collisions are the
+//	  server's. "prefabs" says what each prefab is drawn
 //	  as: a model name, never a file ("" for a prefab nobody sees). Which file
 //	  draws a name, its version and its detail are each client's business (the
 //	  browser asks exodustWeb for its list). "airAim", for a prefab that
 //	  jumps, is how far its aim may turn from where its body faces while it
-//	  is in a jump, either way, as an angle where a full turn is 2^32 (2^31,
-//	  a half turn: no limit). The server keeps the aim within it; a client
-//	  keeps its camera within it too, so what you see is where you aim.
+//	  is in the air (a jump or a fall), either way, as an angle where a full
+//	  turn is 2^32 (2^31, a half turn: no limit). The server keeps the aim
+//	  within it; a client keeps its camera within it too, so what you see is
+//	  where you aim. "brace" (since version 9) is true for a prefab that
+//	  braces when its driver holds the brace key: phones show it a button.
 //	Snapshot, binary, snapshotRate times per second (snapshot.go): what
 //	  changed near your Character since the snapshot before. A keyframe (the
 //	  first one, or after one had to be dropped) carries everything near it.
@@ -81,7 +109,7 @@
 package protocol
 
 // Version is the version of the messages, sent in every one of them.
-const Version = 6
+const Version = 9
 
 // Closing codes.
 const (
@@ -108,6 +136,7 @@ type Input struct {
 	Left    bool   `json:"left"`
 	Right   bool   `json:"right"`
 	Jump    bool   `json:"jump"`
+	Brace   bool   `json:"brace"` // since version 9: held, the feet planted (Ctrl or C)
 	Yaw     uint32 `json:"yaw"`
 }
 
@@ -129,7 +158,9 @@ type Map struct {
 	Name   string     `json:"name"`
 	CellMM int64      `json:"cellMm"`
 	Floor  []string   `json:"floor"`
-	Pieces [][5]int32 `json:"pieces"` // each [prefab, x mm, y mm, z mm, quarter turns from north]
+	Levels []string   `json:"levels,omitempty"` // since version 8: each cell's level; left out: all at level 0
+	Walls  [][5]int32 `json:"walls,omitempty"`  // since version 8: each [x1, y1, x2, y2, height] in mm; height 0: endless
+	Pieces [][5]int32 `json:"pieces"`           // each [prefab, x mm, y mm, z mm, quarter turns from north]
 }
 
 // Prefab tells a client what one prefab is drawn as. Snapshots name prefabs
@@ -139,7 +170,11 @@ type Prefab struct {
 	Name  string `json:"name"`
 	Model string `json:"model"` // a model name, such as "keshin-chibi"; the client picks the file
 
-	// AirAim: in a jump, how far the aim may turn from the body, either way
+	// AirAim: in the air, how far the aim may turn from the body, either way
 	// (a full turn is 2^32); left out for a prefab that doesn't jump.
 	AirAim uint32 `json:"airAim,omitempty"`
+
+	// Brace: it braces when its driver holds the brace key (since version 9);
+	// left out for a prefab that doesn't.
+	Brace bool `json:"brace,omitempty"`
 }

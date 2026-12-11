@@ -3,7 +3,8 @@ package main
 // Loading and watching the map this server's realm plays.
 //
 // Maps are made in exodustWeb's map editor and live in its database; which
-// one each realm plays is chosen in its Server page. This server never reads
+// one each realm plays is chosen in its Options page, under Server (a page of
+// its own until 2026-12-11). This server never reads
 // that database: it asks exodustWeb over HTTP, once when it starts and then
 // every mapCheckEvery, and keeps the map in memory.
 //
@@ -19,8 +20,10 @@ package main
 //
 //	200 + ETag: "realm1-map7-rev3-prefabs0a1b2c3d4e5f6a7b"
 //	    {"id":7,"name":"Arena","revision":3,
-//	     "document":{"schemaVersion":2,"cellSizeMm":5000,"width":3,"depth":2,
-//	                 "floor":["##.",".##"],"maxPlayers":100,
+//	     "document":{"schemaVersion":3,"cellSizeMm":5000,"width":3,"depth":2,
+//	                 "floor":["##.",".##"],"levels":["040","000"],"maxPlayers":100,
+//	                 "walls":[{"x1":-7.5,"y1":0,"x2":-2.5,"y2":0,"height":1.5,"endless":false}],
+//	                 "areas":[{"name":"exit","kind":"goal","shape":"circle","x":5,"y":-2.5,"radius":2}],
 //	                 "spawns":[{"x":-5,"y":2.5,"heading":180}],
 //	                 "entities":[{"prefab":"garden-chair","x":5,"y":-2.5,"z":0,"heading":180}],
 //	                 "pieces":[{"prefab":"stone-block","x":-5,"y":2.5,"z":0,"heading":90}]},
@@ -254,9 +257,9 @@ func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error)
 // toPlayedMap checks exodustWeb's answer and builds the map to play.
 func (a worldMapResponse) toPlayedMap() (playedMap, error) {
 	doc := a.Document
-	if doc.SchemaVersion != mapSchemaVersion {
-		return playedMap{}, fmt.Errorf("map %q has document version %d; this server reads version %d",
-			a.Name, doc.SchemaVersion, mapSchemaVersion)
+	if doc.SchemaVersion < minMapSchemaVersion || doc.SchemaVersion > mapSchemaVersion {
+		return playedMap{}, fmt.Errorf("map %q has document version %d; this server reads versions %d to %d",
+			a.Name, doc.SchemaVersion, minMapSchemaVersion, mapSchemaVersion)
 	}
 	if len(doc.Floor) != doc.Depth || len(doc.Floor) == 0 || len(doc.Floor[0]) != doc.Width {
 		return playedMap{}, fmt.Errorf("map %q says it is %d x %d cells, but its floor isn't", a.Name, doc.Width, doc.Depth)
@@ -271,7 +274,11 @@ func (a worldMapResponse) toPlayedMap() (playedMap, error) {
 			a.Name, maxPlayers, sim.MaxPlayersPerInstance)
 	}
 
-	level, err := sim.NewLevel(sim.LevelConfig{Rows: doc.Floor, CellMM: doc.CellSizeMM})
+	cfg, err := doc.levelConfig()
+	if err != nil {
+		return playedMap{}, fmt.Errorf("map %q: %w", a.Name, err)
+	}
+	level, err := sim.NewLevel(cfg)
 	if err != nil {
 		return playedMap{}, fmt.Errorf("map %q: %w", a.Name, err)
 	}

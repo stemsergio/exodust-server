@@ -205,13 +205,23 @@ func (s *State) spawn(c *Content, p PrefabID, pos physics.Vec3, heading physics.
 		sl.rows[colliderKind] = s.colliders.add(i, col)
 	}
 	if pf.Control != nil {
-		sl.rows[controlKind] = s.controls.add(i, *pf.Control)
+		// Its driver starts looking the way it faces: on the ground a body
+		// turns to face where its driver looks (move.go), and it must not
+		// turn before anyone asks it to.
+		ctl := *pf.Control
+		ctl.Yaw = heading
+		sl.rows[controlKind] = s.controls.add(i, ctl)
 	}
 	if pf.Visual != nil {
 		sl.rows[visualKind] = s.visuals.add(i, *pf.Visual)
 	}
 	if pf.Mover != nil {
-		sl.rows[moverKind] = s.movers.add(i, *pf.Mover)
+		// It starts standing where it is put: spawn points and maps put
+		// things on the floor, and its first tick must not count as a fall
+		// (move.go). One put in the air finds out on its first step, and falls.
+		mv := *pf.Mover
+		mv.Grounded = true
+		sl.rows[moverKind] = s.movers.add(i, mv)
 	}
 	return makeID(i, sl.gen)
 }
@@ -296,12 +306,13 @@ func (s *State) Entities() int { return len(s.transforms.rows) }
 // EntityView is what the server may read of one entity, to send it to the
 // browsers.
 type EntityView struct {
-	ID      EntityID
-	Prefab  PrefabID
-	Pos     physics.Vec3
-	Heading physics.Angle
-	Player  PlayerID // who drives it; 0: nobody, or a brain
-	Jumping bool     // in the middle of a jump (jump.go): its driver has no control until it lands
+	ID       EntityID
+	Prefab   PrefabID
+	Pos      physics.Vec3
+	Heading  physics.Angle
+	Player   PlayerID // who drives it; 0: nobody, or a brain
+	Airborne bool     // in the air, jumping or falling (move.go): its driver has no control until it lands
+	Braking  bool     // braced on the ground and still sliding (move.go): clients draw marks
 }
 
 // View returns what the server may read of entity id, visible or not, and
@@ -322,7 +333,8 @@ func (s *State) view(i uint32) EntityView {
 		view.Player = s.controls.rows[c].Player
 	}
 	if m := sl.rows[moverKind]; m >= 0 {
-		view.Jumping = s.movers.rows[m].Jumping
+		view.Airborne = s.movers.rows[m].Airborne
+		view.Braking = s.movers.rows[m].Braking
 	}
 	return view
 }

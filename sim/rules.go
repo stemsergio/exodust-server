@@ -22,6 +22,11 @@ const (
 // entity, and no switch or mask reaches it (decision A of 2026-12-04, and
 // Sergio's idea of a "safer" map border). Where a driven entity lands:
 // Claude's default, a spawn point picked by its slot, the same every time.
+//
+// Since 2026-12-11 the map's walls have no end (world.go), so nothing that
+// collides leaves the map any more; this rule stays as the net under them
+// (Sergio: "the respawn stays"), for what doesn't collide and for whatever a
+// map places outside its floor.
 func worldEdge(c *Content, s *State) {
 	lv := c.Level
 	west := physics.FromMM(lv.westMM() - edgeMarginMM)
@@ -45,6 +50,9 @@ func worldEdge(c *Content, s *State) {
 		s.transforms.rows[r].Pos = c.Spawns[int(i)%len(c.Spawns)].Pos
 		if b := sl.rows[bodyKind]; b >= 0 {
 			s.bodies.rows[b].Vel = physics.Vec3{}
+		}
+		if m := sl.rows[moverKind]; m >= 0 { // standing at the spawn, as when it spawned (entity.go)
+			s.movers.rows[m].Grounded, s.movers.rows[m].Airborne = true, false
 		}
 	}
 	for _, id := range gone {

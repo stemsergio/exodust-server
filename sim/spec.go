@@ -50,6 +50,8 @@ const (
 	maxJumpHeightMM          = 20_000           // 20 m: above it, the speed cap would cut the jump short
 	maxJumpSpreadMilli       = 500              // the die makes a jump at most half again, or half as high
 	maxJumpTiltMilliDeg      = 45_000           // the die tilts a jump at most 45° from straight up
+	maxJumpBufferMilli       = 500              // a press of Space waits at most half a second
+	maxLandingMilli          = 1_000            // a classic landing, or a dynamic grip, lasts at most a second
 	maxPlacedZMM             = edgeCeilMM       // above it, the world edge removes things
 	maxCoordinateMM          = MaxSideMM        // no map point is further than this from the origin
 	southFacing              = physics.HalfTurn // how prefabs are made, as their models are
@@ -113,7 +115,7 @@ type MoverSpec struct {
 	SpeedMM         int64 // top speed, mm per second
 	AccelMM         int64 // speeding up, mm per second²
 	DecelMM         int64 // stopping on the ground, mm per second²
-	AirControlMilli int64 // thousandths of that push kept in the air (falling, not jumping: a jump is committed)
+	AirControlMilli int64 // thousandths of that push kept in the air; unused since 2026-12-11 (every fall is committed, move.go)
 	TurnMilliDeg    int64 // turning to face where it walks, thousandths of a degree per second
 
 	// The jump (jump.go; since plan step 12, 2026-12-10). A height of 0: it
@@ -122,6 +124,15 @@ type MoverSpec struct {
 	JumpSpreadMilli  int64 // thousandths of the height the die adds or takes, at most
 	JumpTiltMilliDeg int64 // the die tilts the jump up to this, thousandths of a degree
 	AirAimMilliDeg   int64 // in a jump, the aim turns at most this far from the body, each way; 180 000: no limit
+	JumpBufferMilli  int64 // ms a press of Space waits to be used (since 2026-12-11); 0: only on its own tick
+
+	// The landing (since 2026-12-11, known bug 21; both styles for Sergio to
+	// test, components.go): "classic" or "dynamic" ("": dynamic), and their
+	// numbers.
+	Landing          string
+	LandingTimeMilli int64 // classic: ms on the ground after landing before the next jump
+	LandingGripMilli int64 // dynamic: ms of legs and ground a jump right after landing gets at once
+	BraceDecelMM     int64 // dynamic: mm/s² the ground takes while braced (Ctrl); 0: it can't brace
 }
 
 // SpawnSpec is a point where players appear: a position on the floor and the
@@ -156,13 +167,20 @@ type PieceSpec struct {
 
 // ContentSpec is everything an instance plays, as designed: the level (the
 // map's grid, already built), the prefabs (every one the map uses, the
-// players' included), the spawn points, the placed entities and the pieces.
+// players' included), the spawn points, the placed entities, the pieces and,
+// since map documents version 3, the areas (areas.go).
+//
+// The z of a placed entity or piece is its height above the floor under it:
+// over a raised cell, above that cell's level (map documents version 3; the
+// docs always called it "above the floor", which was z = 0 until then). A
+// spawn point stands on the floor under it.
 type ContentSpec struct {
 	Level   *Level
 	Prefabs []PrefabSpec
 	Spawns  []SpawnSpec // none: players appear in the middle of the floor cells, facing south
 	Placed  []PlacementSpec
 	Pieces  []PieceSpec
+	Areas   []AreaSpec
 }
 
 // NewContent checks spec and builds the Content it describes. Anything wrong
@@ -212,6 +230,9 @@ func NewContent(spec ContentSpec) (*Content, error) {
 	if err := c.addPieces(spec.Pieces, ids); err != nil {
 		return nil, err
 	}
+	if err := c.addAreas(spec.Areas); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -229,10 +250,11 @@ func (c *Content) addSpawns(spawns []SpawnSpec) error {
 		if !withinMap(sp.XMM) || !withinMap(sp.YMM) {
 			return fmt.Errorf("spawn point %d is outside the map", i+1)
 		}
-		pos := physics.Vec3{X: physics.FromMM(sp.XMM), Y: physics.FromMM(sp.YMM)}
-		if _, ground := c.Level.GroundAt(pos.X, pos.Y); !ground {
+		floorMM, ground := c.Level.floorUnderMM(sp.XMM, sp.YMM)
+		if !ground {
 			return fmt.Errorf("spawn point %d, at (%d, %d) mm, is not over the floor", i+1, sp.XMM, sp.YMM)
 		}
+		pos := physics.Vec3{X: physics.FromMM(sp.XMM), Y: physics.FromMM(sp.YMM), Z: physics.FromMM(floorMM)}
 		c.Spawns = append(c.Spawns, Spawn{Pos: pos, Heading: heading})
 	}
 	if len(c.Spawns) == 0 {
@@ -279,8 +301,9 @@ func (c *Content) addPlaced(placed []PlacementSpec, ids map[string]PrefabID) err
 }
 
 // placedAt checks where the map puts something (what, for the error): inside
-// the map's rectangle, edges included, and from the floor up to below the
-// world edge's ceiling. It returns that point.
+// the map's rectangle, edges included, and zMM above the floor under it
+// (over an empty cell, above 0: what is put there falls, and the world edge
+// removes it), up to below the world edge's ceiling. It returns that point.
 func (c *Content) placedAt(what string, xMM, yMM, zMM int64) (physics.Vec3, error) {
 	lv := c.Level
 	west, north := lv.westMM(), lv.northMM()
@@ -288,10 +311,11 @@ func (c *Content) placedAt(what string, xMM, yMM, zMM int64) (physics.Vec3, erro
 	if xMM < west || xMM > east || yMM < south || yMM > north {
 		return physics.Vec3{}, fmt.Errorf("%s is outside the map", what)
 	}
-	if zMM < 0 || zMM >= maxPlacedZMM {
-		return physics.Vec3{}, fmt.Errorf("%s is %d mm above the floor; it must be 0 to %d", what, zMM, maxPlacedZMM-1)
+	floorMM, _ := lv.floorUnderMM(xMM, yMM)
+	if zMM < 0 || floorMM+zMM >= maxPlacedZMM {
+		return physics.Vec3{}, fmt.Errorf("%s is %d mm above the floor; it must be 0 to %d", what, zMM, maxPlacedZMM-1-floorMM)
 	}
-	return physics.Vec3{X: physics.FromMM(xMM), Y: physics.FromMM(yMM), Z: physics.FromMM(zMM)}, nil
+	return physics.Vec3{X: physics.FromMM(xMM), Y: physics.FromMM(yMM), Z: physics.FromMM(floorMM + zMM)}, nil
 }
 
 // build checks a prefab's design and turns it into a Prefab.
@@ -476,6 +500,20 @@ func (m MoverSpec) build() (Mover, error) {
 		return Mover{}, fmt.Errorf("the jump's tilt is 0 to %d thousandths of a degree, not %d", maxJumpTiltMilliDeg, m.JumpTiltMilliDeg)
 	case m.AirAimMilliDeg < 0 || m.AirAimMilliDeg > halfTurnMilliDeg:
 		return Mover{}, fmt.Errorf("the aim in the air is 0 to %d thousandths of a degree, not %d", halfTurnMilliDeg, m.AirAimMilliDeg)
+	case m.JumpBufferMilli < 0 || m.JumpBufferMilli > maxJumpBufferMilli:
+		return Mover{}, fmt.Errorf("the jump buffer is 0 to %d ms, not %d", maxJumpBufferMilli, m.JumpBufferMilli)
+	case m.Landing != "" && m.Landing != "classic" && m.Landing != "dynamic":
+		return Mover{}, fmt.Errorf("there is no landing %q: it is classic or dynamic", m.Landing)
+	case m.LandingTimeMilli < 0 || m.LandingTimeMilli > maxLandingMilli:
+		return Mover{}, fmt.Errorf("the landing time is 0 to %d ms, not %d", maxLandingMilli, m.LandingTimeMilli)
+	case m.LandingGripMilli < 0 || m.LandingGripMilli > maxLandingMilli:
+		return Mover{}, fmt.Errorf("the landing grip is 0 to %d ms, not %d", maxLandingMilli, m.LandingGripMilli)
+	case m.BraceDecelMM < 0 || m.BraceDecelMM > maxAccelMM:
+		return Mover{}, fmt.Errorf("the brace's braking is 0 to %d mm/s², not %d", maxAccelMM, m.BraceDecelMM)
+	}
+	style := LandingDynamic
+	if m.Landing == "classic" {
+		style = LandingClassic
 	}
 	return Mover{
 		Walk: physics.Walker{
@@ -497,8 +535,21 @@ func (m MoverSpec) build() (Mover, error) {
 			Tilt:   physics.Angle(m.JumpTiltMilliDeg << 32 / fullTurnMilliDeg),
 			// 180° is a half turn, 1 << 31, which an Angle holds exactly.
 			AirAim: physics.Angle(m.AirAimMilliDeg << 32 / fullTurnMilliDeg),
+			Buffer: ticksOf(m.JumpBufferMilli),
+		},
+		Landing: Landing{
+			Style: style,
+			Time:  ticksOf(m.LandingTimeMilli),
+			Grip:  ticksOf(m.LandingGripMilli),
+			Brace: PerTick(PerTick(physics.FromMM(m.BraceDecelMM))), // like the deceleration: 60 m/s² is 2 m/s a tick
 		},
 	}, nil
+}
+
+// ticksOf turns milliseconds into ticks, to the nearest: 100 ms -> 3 ticks,
+// 200 ms -> 6, 150 ms -> 5 (halves go up).
+func ticksOf(ms int64) int64 {
+	return (ms*TickRate + 500) / 1000
 }
 
 // headingOf turns thousandths of a degree, from 0 up to a full turn, into an

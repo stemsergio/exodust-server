@@ -74,10 +74,20 @@ type Collider struct {
 //     it (see buffer.go). An event, for things that happen once per press
 //     (attacking, jumping): holding the key down does not repeat them.
 type Control struct {
-	Player    PlayerID      // who drives it; 0: no player, so a brain may (Input.Entity)
-	Held      Keys          // keys held now: forward, back, left, right, relative to Yaw
-	Yaw       physics.Angle // where its driver looks (the camera's heading): "forward" points there
-	LastPress [8]int64      // per key bit (KeyForward is 0): tick of its last unused press; 0 = none
+	Player PlayerID // who drives it; 0: no player, so a brain may (Input.Entity)
+	Held   Keys     // keys held now: forward, back, left, right, relative to Yaw
+
+	// Yaw is where its driver looks (the camera's heading; a phone's stick):
+	// "forward" points there, and on the ground the body turns to face it.
+	// It is the driver's request, as the last input said, and only inputs
+	// change it: rules that limit the aim (in the air, jump.go) work out the
+	// aim from it and leave it as it is. Until 2026-12-11 the air's limit
+	// was written back here, and a driver whose yaw didn't change never sent
+	// it again, so after a jump a phone walked askew (known bug 1). A new
+	// entity starts looking the way it faces (entity.go).
+	Yaw physics.Angle
+
+	LastPress [8]int64 // per key bit (KeyForward is 0): tick of its last unused press; 0 = none
 
 	// DisconnectedAt is the tick its player's last tab closed; 0 = connected.
 	// A disconnected Character stays in the world, still and vulnerable, for
@@ -94,15 +104,45 @@ type Visual struct {
 }
 
 // Mover is how an entity walks under its own power: the settings of the
-// character controller (physics M4), how fast it turns to face where it
-// walks, how it jumps (physics M2, jump.go), and whether it stood on
-// something at the end of the last tick, or is in the middle of a jump.
+// character controller (physics M4), how fast it turns to face where its
+// driver looks, how it jumps (physics M2, jump.go), and whether it stood on
+// something at the end of the last tick, or is in the air.
 type Mover struct {
-	Walk     physics.Walker // top speed, acceleration, deceleration, air control
+	Walk     physics.Walker // top speed, acceleration, deceleration; its air control is unused (move.go)
 	TurnRate physics.Angle  // the most its heading turns in one tick
 	Jump     Jump           // how it jumps; a Height of 0: it can't
+	Landing  Landing        // how it takes its next jump after landing, and its brace
 	Grounded bool           // it stood on the ground, or on something, last tick
-	Jumping  bool           // it jumped and hasn't landed yet: no control until it does
+	Airborne bool           // it jumped or fell, and hasn't landed yet: no control until it does
+	LandedAt int64          // the tick it last landed; 0: not since it spawned
+	Braking  bool           // this tick it braced on the ground while still sliding (over 0.5 m/s): clients draw marks
+}
+
+// LandingStyle is how a Mover takes its next jump after landing (known bug
+// 21, 2026-12-11: a jump pressed in the air fired on the landing tick, so the
+// ground never slowed the body and its legs never steered it). Both are built
+// for Sergio to test; he may keep one.
+type LandingStyle uint8
+
+const (
+	// LandingClassic (Claude's proposal): after landing it stands on the
+	// ground for Landing.Time before it can jump again; its legs and the
+	// ground work as ever meanwhile. A press waits in the buffer.
+	LandingClassic LandingStyle = iota + 1
+	// LandingDynamic (Sergio's): no wait. A jump soon after landing first
+	// gets, at once, what the legs and the ground would have done in
+	// Landing.Grip on the ground, toward the keys held (braking with none).
+	// Bracing (KeyBrace) plants the feet: no walking or jumping, and the
+	// ground takes Landing.Brace of speed per tick, to stop a throw fast.
+	LandingDynamic
+)
+
+// Landing is how a Mover lands: the prefab's numbers, in ticks.
+type Landing struct {
+	Style LandingStyle
+	Time  int64         // Classic: ticks on the ground after landing before the next jump
+	Grip  int64         // Dynamic: ticks of legs and ground a jump right after landing gets at once
+	Brace physics.Fixed // Dynamic: speed the ground takes per tick while braced, metres per tick; 0: it can't brace
 }
 
 // Jump is how a Mover jumps: Sergio's committed jump (2026-12-10). The numbers
@@ -111,5 +151,6 @@ type Jump struct {
 	Height physics.Fixed // how high it jumps, before the die
 	Spread physics.Fixed // the die makes the height up to this share more or less (One: 100 %)
 	Tilt   physics.Angle // the die tilts the jump up to this far from straight up, any way round
-	AirAim physics.Angle // in a jump, the aim turns at most this far from the body, either way; HalfTurn: no limit
+	AirAim physics.Angle // in the air (a jump or a fall), the aim turns at most this far from the body, either way; HalfTurn: no limit
+	Buffer int64         // ticks a press of Space waits to be used, its own tick included (buffer.go); 0 counts as 1
 }

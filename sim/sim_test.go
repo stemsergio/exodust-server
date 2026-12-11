@@ -35,11 +35,12 @@ func mustLevel(rows []string, cellMM int64) *Level {
 	return lv
 }
 
-// allWalls returns every wall of lv, from every cell.
+// allWalls returns every solid of lv, from every cell: on a level with no
+// raised cells and no wall runs, its walls.
 func allWalls(lv *Level) []physics.Box {
 	var all []physics.Box
-	for _, cellWalls := range lv.walls {
-		all = append(all, cellWalls...)
+	for _, cellSolids := range lv.solids {
+		all = append(all, cellSolids...)
 	}
 	return all
 }
@@ -384,25 +385,34 @@ func TestDiagonalsAreNotFaster(t *testing.T) {
 	}
 }
 
-func TestCharactersFaceWhereTheyWalk(t *testing.T) {
-	s := joined(1) // facing south
+// On the ground a Character faces where its player looks, whatever its keys,
+// so the camera stays behind it (known bug 4, 2026-12-11; until then it faced
+// where it walked).
+func TestCharactersFaceWhereTheyLook(t *testing.T) {
+	s := joined(1) // facing south, and looking south: a new Character looks the way it faces
+	if _, ctl := characterOf(t, s, 1); ctl.Yaw != physics.HalfTurn {
+		t.Fatalf("a new Character looks %d, want south (%d), the way it faces", ctl.Yaw, physics.HalfTurn)
+	}
+	east := physics.QuarterTurn
+	stepOf(t, s, 1, 0, east) // looking east, no keys: a quarter turn away, 4 ticks at 24° each
+	if tr, _ := characterOf(t, s, 1); tr.Heading != physics.HalfTurn-physics.Degrees(24) {
+		t.Fatalf("one tick after looking east the Character faces %d, want 24° from south towards east", tr.Heading)
+	}
+	for range 4 {
+		stepOf(t, s, 1, 0, east)
+	}
+	if tr, _ := characterOf(t, s, 1); tr.Heading != east {
+		t.Fatalf("looking east the Character faces %d, want east (%d)", tr.Heading, east)
+	}
+	// Walking sideways and back doesn't turn it: it walks south looking east.
 	for range 10 {
-		stepOf(t, s, 1, KeyRight, 0) // east: a quarter turn away, 4 ticks at 24° each
+		stepOf(t, s, 1, KeyRight, east)
 	}
-	if tr, _ := characterOf(t, s, 1); tr.Heading != physics.QuarterTurn {
-		t.Fatalf("after walking east the Character faces %d, want east (%d)", tr.Heading, physics.QuarterTurn)
+	if tr, _ := characterOf(t, s, 1); tr.Heading != east {
+		t.Fatalf("walking right while looking east, the Character faces %d, want still east (%d)", tr.Heading, east)
 	}
-	stepOf(t, s, 1, KeyBack, physics.QuarterTurn) // back while looking east: west, the long way round from east
-	if tr, _ := characterOf(t, s, 1); tr.Heading != physics.QuarterTurn+physics.Degrees(24) && tr.Heading != physics.QuarterTurn-physics.Degrees(24) {
-		t.Fatalf("one tick into a half turn the Character faces %d, want 24° from east", tr.Heading)
-	}
-	for range 3 {
-		stepOf(t, s, 1, 0, 0) // letting go keeps where it faces
-	}
-	before, _ := characterOf(t, s, 1)
-	stepOf(t, s, 1, 0, 0)
-	if after, _ := characterOf(t, s, 1); after.Heading != before.Heading {
-		t.Fatal("a Character turned while asking for nothing")
+	if step := stepOf(t, s, 1, KeyRight, east); step != (physics.Vec3{Y: -walkSpeed}) {
+		t.Fatalf("right, looking east, moved %v per tick, want %d south", step, walkSpeed)
 	}
 }
 
@@ -797,6 +807,36 @@ func TestRandomWalkStaysInsideTheZ(t *testing.T) {
 		if i%7 == 0 {
 			seed = seed*1664525 + 1013904223                              // a classic pseudo-random step; uint32 wraps around
 			in = []Input{{Kind: Hold, Player: 1, Keys: Keys(seed >> 28)}} // top 4 bits: any mix of arrows
+		}
+		Tick(testContent, s, in)
+
+		body := characterBox.Offset(posOf(t, s, 1))
+		for _, w := range walls {
+			if body.Overlaps(w) {
+				t.Fatalf("tick %d: Character at %v is inside a wall", i, body.Min)
+			}
+		}
+		if !onTheFloor(testLevel, body) {
+			t.Fatalf("tick %d: Character at %v left the floor", i, body.Min)
+		}
+	}
+}
+
+// Known bug 2 (2026-12-11): the map's walls have no end, so no jump, from
+// anywhere and any way, leaves the map. Until then they were 0.5 m high, and
+// the 1 m jump cleared them. The random walk above, looking any way and
+// jumping as it goes.
+func TestJumpingNeverLeavesTheZ(t *testing.T) {
+	walls := allWalls(testLevel)
+	s := joined(1)
+	seed := uint32(54321)
+	for i := 0; i < 20000; i++ {
+		var in []Input
+		if i%7 == 0 {
+			seed = seed*1664525 + 1013904223
+			keys := Keys(seed >> 27) // top 5 bits: any mix of arrows, and Space
+			yaw := physics.Angle(seed * 2654435761)
+			in = []Input{{Kind: Hold, Player: 1, Keys: keys, Pressed: keys & KeyJump, Yaw: yaw}}
 		}
 		Tick(testContent, s, in)
 

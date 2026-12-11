@@ -31,16 +31,17 @@ type PlayerID uint32
 
 // Keys is the set of keys a player holds, one bit each, in one byte: forward,
 // back, left and right, relative to where the player looks (W, S, A and D on
-// a keyboard), and jump (Space). KeyForward|KeyRight (0b1001) means both are
-// held.
+// a keyboard), jump (Space) and brace (Ctrl or C, since 2026-12-11).
+// KeyForward|KeyRight (0b1001) means both are held.
 type Keys uint8
 
 const (
-	KeyForward Keys = 1 << iota // 0b00001
-	KeyBack                     // 0b00010
-	KeyLeft                     // 0b00100
-	KeyRight                    // 0b01000
-	KeyJump                     // 0b10000: an event, used once per press (buffer.go)
+	KeyForward Keys = 1 << iota // 0b000001
+	KeyBack                     // 0b000010
+	KeyLeft                     // 0b000100
+	KeyRight                    // 0b001000
+	KeyJump                     // 0b010000: an event, used once per press (buffer.go)
+	KeyBrace                    // 0b100000: held: plant the feet and brake hard (the Dynamic landing, move.go)
 )
 
 // ReconnectTicks is how long a disconnected Character waits for its player:

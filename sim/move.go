@@ -54,15 +54,38 @@ func axis(plus, minus bool) int {
 	return 0
 }
 
-// steer is phase 2: for each driven entity that walks, its keys and its yaw
-// become the way it asks to walk; the character controller (physics.Walk)
-// turns that into its velocity across the floor, and the entity turns
-// towards that way, TurnRate at most per tick. Asking for nothing keeps
-// where it faces. Standing on something, a press of Space jumps instead.
+// steer is phase 2: for each driven entity that walks, on the ground, the
+// body turns to face where its driver looks (its yaw), TurnRate at most per
+// tick, and its keys ask to walk that way or another, relative to it:
+// forward, back, sideways. The character controller (physics.Walk) turns that
+// into its velocity across the floor. A press of Space jumps instead.
 //
-// In the middle of a jump (jump.go) none of that happens: the aim is only
-// kept within the body's AirAim. On the tick after it lands, the body turns
-// halfway to the aim, and walks again.
+// Facing where the driver looks keeps the camera behind the body, tied to it
+// (Sergio, 2026-12-11, known bug 4 in exodustWeb's KNOWN_BUGS.md: the camera
+// went round the body freely). Until then a body faced where it walked: S
+// turned it towards the camera. A phone, whose camera always looks north,
+// sends the way its stick points as the yaw (protocol version 7), so there
+// it still faces where it walks.
+//
+// In the air, whether it jumped or fell (Airborne, set by jump and by move),
+// none of that happens: it is committed (jump.go). Its legs don't push and it
+// doesn't turn until it lands (Sergio, 2026-12-11, known bug 3: a fall off a
+// ledge could be steered; acrobatics may come later, as abilities). On the
+// tick after it lands, the body turns halfway to the aim, and walks again.
+// A body that gravity doesn't pull (switched off, or not dynamic) never
+// falls, so it is never in the air: it walks wherever it is, as on the
+// ground. Its prefab's air control is not used any more.
+//
+// Landing (known bug 21, 2026-12-11): a press of Space made just before
+// landing used to fire on the landing tick, so the ground never slowed the
+// body and its legs never steered it, and jump after jump kept the first
+// one's speed. Two styles fix it, both built for Sergio to test
+// (components.go): Classic waits on the ground before the next jump; Dynamic
+// jumps at once, but first gives the body, in one go, what its legs and the
+// ground would have done had it stood a moment, and lets it brace (the brace
+// key, Ctrl or C) to brake hard from a throw. Sergio's idea for the brace is
+// that it costs some health; there is no health yet (known bug 19), so it
+// costs nothing for now.
 func steer(s *State) {
 	for r := range s.controls.rows {
 		ctl := &s.controls.rows[r]
@@ -76,30 +99,94 @@ func steer(s *State) {
 		body := &s.bodies.rows[b]
 		tr := &s.transforms.rows[rows[transformKind]]
 
-		if mover.Jumping {
-			ctl.Yaw = aimWithin(ctl.Yaw, tr.Heading, mover.Jump.AirAim)
+		mover.Braking = false // until bracing below says otherwise; never in the air
+		landed := false
+		if mover.Airborne {
 			if !mover.Grounded {
 				continue // committed: no legs, no turning, until it lands
 			}
-			mover.Jumping = false
-			tr.Heading = halfway(tr.Heading, ctl.Yaw)
+			mover.Airborne = false
+			mover.LandedAt = s.Counter
+			tr.Heading = halfway(tr.Heading, aimInTheAir(ctl, tr, mover))
+			landed = true
+		}
+
+		// Bracing (the Dynamic landing): the feet planted, no walking and no
+		// jumping, and the ground takes speed fast. A press of Space waits in
+		// the buffer.
+		if mover.canBrace() && mover.Grounded && ctl.Held&KeyBrace != 0 {
+			mover.Braking = body.floorSpeed() > brakingSpeed // still sliding: clients mark the floor
+			body.Vel = physics.Walk(body.Vel, physics.Dir3{}, physics.Walker{Decel: mover.Landing.Brace}, true)
+			if !landed {
+				tr.Heading = turnToward(tr.Heading, ctl.Yaw, mover.TurnRate)
+			}
+			continue
 		}
 
 		// A jump leaves with the speed the body has: the ground takes nothing
-		// on the tick it pushes off.
-		if mover.Grounded && mover.Jump.Height > 0 && body.Gravity && takePress(ctl, KeyJump, s.Counter) {
+		// on the tick it pushes off. Right after landing, the landing style
+		// decides (components.go): Classic makes it wait on the ground,
+		// Dynamic first gives it what its legs and the ground would have
+		// done meanwhile.
+		if mover.Grounded && mover.Jump.Height > 0 && body.Gravity && mover.mayJump(s.Counter) &&
+			takePressWithin(ctl, KeyJump, s.Counter, mover.Jump.Buffer) {
+			wish := wishOf(ctl)
+			for range mover.gripLeft(s.Counter) {
+				body.Vel = physics.Walk(body.Vel, wish, mover.Walk, true)
+			}
 			jump(mover, body, makeID(i, s.slots[i].gen), s.Counter)
 			continue
 		}
 
-		var wish physics.Dir3
-		if offset, ok := wishOffset(ctl.Held); ok {
-			heading := ctl.Yaw + offset
-			wish = physics.HeadingDir(heading)
-			tr.Heading = turnToward(tr.Heading, heading, mover.TurnRate)
+		if !landed { // landing was this tick's turn
+			tr.Heading = turnToward(tr.Heading, ctl.Yaw, mover.TurnRate)
 		}
-		body.Vel = physics.Walk(body.Vel, wish, mover.Walk, mover.Grounded)
+		body.Vel = physics.Walk(body.Vel, wishOf(ctl), mover.Walk, true)
 	}
+}
+
+// wishOf returns the way a driver's keys ask to walk, a unit vector on the
+// floor, or the zero Dir3 when they ask for nothing.
+func wishOf(ctl *Control) physics.Dir3 {
+	if offset, ok := wishOffset(ctl.Held); ok {
+		return physics.HeadingDir(ctl.Yaw + offset)
+	}
+	return physics.Dir3{}
+}
+
+// mayJump reports whether the Mover may jump at tick now as far as its
+// landing goes: a Classic one only once it has stood Landing.Time on the
+// ground since it last landed.
+func (m *Mover) mayJump(now int64) bool {
+	return m.Landing.Style != LandingClassic || m.LandedAt == 0 || now-m.LandedAt >= m.Landing.Time
+}
+
+// gripLeft returns how many ticks of legs and ground a Dynamic Mover's jump
+// at tick now gets at once: so that, counting the ticks it already stood since
+// it last landed, every jump within Landing.Grip of landing has had that much.
+// Jumping on the landing tick gets them all; a tick later, one less.
+func (m *Mover) gripLeft(now int64) int64 {
+	if m.Landing.Style == LandingClassic || m.LandedAt == 0 {
+		return 0
+	}
+	return max(m.Landing.Grip-(now-m.LandedAt), 0)
+}
+
+// brakingSpeed: a braced body sliding faster than this, 0.5 m/s, is braking
+// (Mover.Braking), whatever threw it: a hit, a run, a push. Slower is left out,
+// so the small speeds of bodies pressed against each other don't count.
+var brakingSpeed = PerTick(physics.FromMM(500))
+
+// canBrace reports whether the Mover braces when its driver holds KeyBrace:
+// only with the Dynamic landing, and a braking of its own.
+func (m *Mover) canBrace() bool {
+	return m.Landing.Style != LandingClassic && m.Landing.Brace > 0
+}
+
+// floorSpeed returns how fast the body moves across the floor, in metres per
+// tick.
+func (b *Body) floorSpeed() physics.Fixed {
+	return physics.Vec3{X: b.Vel.X, Y: b.Vel.Y}.Length()
 }
 
 // turnToward returns heading turned toward target the shorter way round, by
@@ -174,6 +261,15 @@ func move(c *Content, s *State) {
 		}
 		if ct.B != physics.NoBody && -ct.Normal.Z >= groundNormal {
 			s.ground(owners[ct.B])
+		}
+	}
+	// Whatever gravity pulls and stands on nothing is in the air, jumping or
+	// falling: committed until it lands (steer). Marked here, at the end of
+	// the step that left the ground, so the snapshot of this tick says so.
+	for k := range bodies {
+		m := s.slots[owners[k]].rows[moverKind]
+		if m >= 0 && bodies[k].Kind == physics.Dynamic && bodies[k].GravityScale != 0 && !s.movers.rows[m].Grounded {
+			s.movers.rows[m].Airborne = true
 		}
 	}
 	s.scratch.bodies, s.scratch.owners = bodies, owners

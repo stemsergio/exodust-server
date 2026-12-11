@@ -27,9 +27,13 @@ package protocol
 // heading without its low 16 bits, plenty for drawing. "player" is who drives
 // the entity; 0 for nobody, or a brain. "state" is what the entity is doing,
 // as meaning, never as an animation (since version 6, 2026-12-10): StateNone
-// or StateJumping; leak 3 brings the rest, and the tick each one began. An
-// entity in view whose millimetres, heading and state did not change is not
-// in the message at all.
+// or StateAirborne (version 6 called it "jumping"; since version 7,
+// 2026-12-11, it is any time in the air: a fall is as committed as a jump),
+// or StateBraking (since version 9: braced on the ground and still sliding;
+// clients may mark the floor); leak 3 brings the rest, and the tick each one
+// began. An entity in view
+// whose millimetres, heading and state did not change is not in the message
+// at all.
 //
 // A snapshot with nothing in it is 13 bytes. An entity that walks costs 13
 // (id, fields, x, y), 15 if it turns too; one that comes into view, 25.
@@ -54,8 +58,9 @@ const (
 
 // What an entity is doing, in Entity.State and Change.State.
 const (
-	StateNone    = 0 // nothing that clients are told about: standing, walking, falling
-	StateJumping = 1 // in the middle of a jump: its driver has no control until it lands
+	StateNone     = 0 // nothing that clients are told about: standing, walking
+	StateAirborne = 1 // in the air, jumping or falling: its driver has no control until it lands
+	StateBraking  = 2 // braced on the ground and still sliding: digging in
 )
 
 const (
@@ -75,7 +80,7 @@ type Entity struct {
 	X, Y, Z int32  // millimetres
 	Heading uint16 // 65 536ths of a turn, a compass heading
 	Player  uint32 // who drives it; 0: no player
-	State   uint8  // what it is doing: StateNone, StateJumping
+	State   uint8  // what it is doing: StateNone, StateAirborne, StateBraking
 }
 
 // Change is what changed of an entity a client already sees.

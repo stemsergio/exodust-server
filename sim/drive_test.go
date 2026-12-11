@@ -50,8 +50,9 @@ func TestPlacedEntitiesGetTheirPlacedIDs(t *testing.T) {
 func TestABrainDrivesAnNPC(t *testing.T) {
 	c, s := guardedState(t)
 	guard := PlacedEntity(0)
-	// Looking north, "right" walks east: into cell 0,1, which is floor.
-	Tick(c, s, []Input{{Kind: Hold, Entity: guard, Keys: KeyRight, Yaw: 0}})
+	// Looking east, "forward" walks east, as the brains walk: into cell 0,1,
+	// which is floor.
+	Tick(c, s, []Input{{Kind: Hold, Entity: guard, Keys: KeyForward, Yaw: physics.QuarterTurn}})
 	for range 30 {
 		Tick(c, s, nil)
 	}
@@ -63,7 +64,7 @@ func TestABrainDrivesAnNPC(t *testing.T) {
 		t.Fatalf("after 1 s the guard is at %v, want over a metre east of x = -3 m, at y = 1.5 m", v.Pos)
 	}
 	if v.Heading != physics.QuarterTurn {
-		t.Fatalf("the guard faces %d, want east (%d), where it walks", v.Heading, physics.QuarterTurn)
+		t.Fatalf("the guard faces %d, want east (%d), where it looks", v.Heading, physics.QuarterTurn)
 	}
 }
 

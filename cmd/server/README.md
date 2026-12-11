@@ -19,7 +19,13 @@
 > with the map and listed in the welcome, encoded once per map, protocol v5: Claude, on Sergio's
 > choice that day to bake them into the map. The jump (2026-12-10, plan step 12, Sergio's
 > committed jump): the jump key, entity states and each prefab's aim in the air, protocol v6, by
-> Claude.
+> Claude. Protocol v7 (2026-12-11, Claude, writing the fixes of exodustWeb's known bugs 3 and 4):
+> the same messages, with state 1 meaning airborne and the yaw being what the body faces. Map
+> documents version 3 and protocol v8 (later that day, Claude, on the layered grid Sergio chose in
+> `../../MAPS.md`): levels, wall runs and areas read, and levels and walls in the welcome.
+> Protocol v9 (the same day, Claude, for the landing styles Sergio asked to test, known bug 21):
+> the brace key, the braking state, and which prefabs brace in the welcome; the mover's landing
+> fields read.
 
 Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
 
@@ -46,9 +52,11 @@ Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
   every 5 s (ETag / 304). The label changes with any prefab, so a new one reloads the world only
   when the map or one of its prefabs has a new revision. exodustWeb down: keep playing. No map:
   the built-in Z.
-- `content.go`: the map document (version 2, with its entities' brains and, since 2026-12-06, its
+- `content.go`: the map document (version 3 since 2026-12-11: each cell's level, wall runs and
+  areas, `../../MAPS.md`; version 2 still reads; with its entities' brains and, since 2026-12-06, its
   pieces) and prefab documents (version 1; a piece's collider may be several boxes; since
-  2026-12-10 a mover's jump, its four fields optional: no height, no jump) as exodustWeb
+  2026-12-10 a mover's jump, its four fields optional: no height, no jump; since 2026-12-11 its
+  jump buffer and landing, optional too, though exodustWeb always sends them) as exodustWeb
   sends them, read into `sim`'s design data. Numbers in metres,
   kilograms and degrees are read exactly as whole thousandths from their text, never through a
   float; `sim.NewContent` then checks it all.
@@ -58,9 +66,10 @@ Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
   text, snapshots as binary). If a player has two tabs for a moment, their keys are combined and
   the yaw comes from the newest tab.
 - `protocol.go`: the server's side of the messages, which are defined in package `protocol`
-  (`../../protocol`, version 6): the welcome, with the map and its pieces encoded once per map
-  (`encodeMap`) and each jumping prefab's aim in the air, an entity as clients see it
-  (millimetres, 16-bit headings, its state: jumping or not), keys from an input (Space included),
+  (`../../protocol`, version 9): the welcome, with the map (its levels and wall runs too) and its pieces encoded once per map
+  (`encodeMap`), each jumping prefab's aim in the air and whether it braces, an entity as clients
+  see it (millimetres, 16-bit headings, its state: airborne, braking or neither), keys from an
+  input (Space and the brace included),
   and the closing codes for the WebSocket library. The browser side is `wwwroot/game/net.js`,
   `snapshot.js`, `main.js` and `pieces.js`.
 

@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"slices"
 	"testing"
 
 	"exodust/server/physics"
@@ -49,7 +50,7 @@ func TestJumpReachesItsHeightAndLands(t *testing.T) {
 		t.Fatal("the Character is not standing on the floor after joining")
 	}
 	tickOn(c, s, jumpNow(1, 0, 0))
-	if !moverOf(t, s, 1).Jumping {
+	if !moverOf(t, s, 1).Airborne {
 		t.Fatal("pressing Space on the floor didn't jump")
 	}
 	var highest physics.Fixed
@@ -57,7 +58,7 @@ func TestJumpReachesItsHeightAndLands(t *testing.T) {
 	for tick := 1; tick <= 90 && landed == 0; tick++ {
 		tickOn(c, s)
 		highest = max(highest, posOf(t, s, 1).Z)
-		if !moverOf(t, s, 1).Jumping {
+		if !moverOf(t, s, 1).Airborne {
 			landed = tick
 		}
 	}
@@ -79,8 +80,8 @@ func TestHoldingSpaceJumpsOnce(t *testing.T) {
 	for range 120 { // 4 s, holding Space all along: one jump, then the floor
 		tickOn(c, s)
 	}
-	if m := moverOf(t, s, 1); m.Jumping || posOf(t, s, 1).Z != 0 {
-		t.Fatalf("holding Space kept jumping: jumping %v at height %d", m.Jumping, posOf(t, s, 1).Z)
+	if m := moverOf(t, s, 1); m.Airborne || posOf(t, s, 1).Z != 0 {
+		t.Fatalf("holding Space kept jumping: jumping %v at height %d", m.Airborne, posOf(t, s, 1).Z)
 	}
 }
 
@@ -94,7 +95,7 @@ func TestNoControlInTheAir(t *testing.T) {
 	for range 20 {
 		tickOn(c, s, Input{Kind: Hold, Player: 1, Keys: KeyRight, Yaw: physics.QuarterTurn})
 		tr, _ := characterOf(t, s, 1)
-		if !moverOf(t, s, 1).Jumping {
+		if !moverOf(t, s, 1).Airborne {
 			break
 		}
 		if tr.Pos.X != start.Pos.X || tr.Pos.Y != start.Pos.Y || tr.Heading != start.Heading {
@@ -119,17 +120,33 @@ func TestARunUpCarriesThroughTheJump(t *testing.T) {
 	}
 }
 
+// aimOf returns where player p's Character aims in the air (jump.go).
+func aimOf(t *testing.T, s *State, p PlayerID) physics.Angle {
+	t.Helper()
+	tr, ctl := characterOf(t, s, p)
+	m := moverOf(t, s, p)
+	return aimInTheAir(&ctl, &tr, &m)
+}
+
 func TestAimInTheAirStaysNearTheBodyAndTheLandingSplitsTheDifference(t *testing.T) {
 	c := jumpContent(t, noDie)
 	s := joinedOn(c, 1)
 	start, _ := characterOf(t, s, 1)
 	limit := physics.Angle(60_000 << 32 / fullTurnMilliDeg) // the built-in 60°
 	tickOn(c, s, jumpNow(1, 0, start.Heading))
-	for moverOf(t, s, 1).Jumping {
-		// Trying to look the other way round, 170° to the right of the body.
-		tickOn(c, s, Input{Kind: Hold, Player: 1, Yaw: start.Heading + physics.Degrees(170)})
-		if _, ctl := characterOf(t, s, 1); moverOf(t, s, 1).Jumping && ctl.Yaw != start.Heading+limit {
-			t.Fatalf("in the air the aim went %d from the body, want the 60° limit (%d)", ctl.Yaw-start.Heading, limit)
+	wanted := start.Heading + physics.Degrees(170) // trying to look the other way round, 170° to the right of the body
+	for moverOf(t, s, 1).Airborne {
+		tickOn(c, s, Input{Kind: Hold, Player: 1, Yaw: wanted})
+		if !moverOf(t, s, 1).Airborne {
+			break
+		}
+		if aim := aimOf(t, s, 1); aim != start.Heading+limit {
+			t.Fatalf("in the air the aim went %d from the body, want the 60° limit (%d)", aim-start.Heading, limit)
+		}
+		// The limit is worked out, never written back: the yaw stays what the
+		// player asked for (known bug 1).
+		if _, ctl := characterOf(t, s, 1); ctl.Yaw != wanted {
+			t.Fatalf("in the air the player's yaw became %d, want what they sent (%d)", ctl.Yaw, wanted)
 		}
 	}
 	if tr, _ := characterOf(t, s, 1); tr.Heading != start.Heading+limit/2 {
@@ -144,8 +161,68 @@ func TestAnOwlLooksAnywhere(t *testing.T) {
 	tickOn(c, s, jumpNow(1, 0, start.Heading))
 	back := start.Heading + physics.HalfTurn
 	tickOn(c, s, Input{Kind: Hold, Player: 1, Yaw: back})
-	if _, ctl := characterOf(t, s, 1); ctl.Yaw != back {
-		t.Fatalf("with no limit the aim was turned back to %d, want %d", ctl.Yaw, back)
+	if aim := aimOf(t, s, 1); aim != back {
+		t.Fatalf("with no limit the aim was turned back to %d, want %d", aim, back)
+	}
+}
+
+// Known bug 1 (2026-12-11): a phone's yaw is the way its stick points, and
+// the page sends it again only when it changes. Running south, it jumps, and
+// in the air the stick turns north, beyond the aim's 60° limit. Once it
+// lands, the body must walk north, where the stick points: the limit in the
+// air must not have changed the yaw the server keeps for it.
+func TestAfterLandingTheStickWalksWhereItPoints(t *testing.T) {
+	specs := builtinPrefabs()
+	noDie(specs[0].Mover)
+	c, err := NewContent(ContentSpec{
+		Level:   mustLevel(slices.Repeat([]string{"#"}, 10), 3000), // 3 m wide, 30 m from north to south
+		Prefabs: specs,
+		Spawns:  []SpawnSpec{{XMM: 0, YMM: 0, HeadingMilliDeg: 180_000}}, // in the middle, facing south
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := joinedOn(c, 1)
+	north, south := physics.Angle(0), physics.HalfTurn
+	tickOn(c, s, Input{Kind: Hold, Player: 1, Keys: KeyForward, Yaw: south})
+	tickOn(c, s, Input{Kind: Hold, Player: 1, Keys: KeyForward | KeyJump, Pressed: KeyJump, Yaw: south})
+	tickOn(c, s, Input{Kind: Hold, Player: 1, Keys: KeyForward, Yaw: north}) // in the air, the stick turns north
+	for range 60 {
+		tickOn(c, s) // the server hears nothing more: nothing changed on the page
+	}
+	if moverOf(t, s, 1).Airborne {
+		t.Fatal("still in the air after 2 s")
+	}
+	before := posOf(t, s, 1)
+	tickOn(c, s)
+	if step := posOf(t, s, 1).Sub(before); step.X != 0 || step.Y <= 0 {
+		t.Fatalf("after landing, the stick held north walks %v per tick, want due north", step)
+	}
+}
+
+// Known bug 3 (2026-12-11): a fall is as committed as a jump. Walking off a
+// ledge, the legs stop pushing until the body lands.
+func TestAFallIsCommittedLikeAJump(t *testing.T) {
+	c := jumpContent(t, noDie)
+	s := joinedOn(c, 1)
+	tr := component(s, &s.transforms, transformKind, s.players[1])
+	tr.Pos.Z = physics.FromInt(3) // over the floor, 3 m up: a fall of about 0.8 s
+	tickOn(c, s)                  // the step that finds no ground
+	if !moverOf(t, s, 1).Airborne {
+		t.Fatal("a Character with no ground under it is not airborne")
+	}
+	start := posOf(t, s, 1)
+	for range 10 { // holding east, looking east, while it falls: nothing moves it sideways
+		tickOn(c, s, Input{Kind: Hold, Player: 1, Keys: KeyForward, Yaw: physics.QuarterTurn})
+		if !moverOf(t, s, 1).Airborne {
+			t.Fatal("landed too soon: the test's fall is too short")
+		}
+		if p := posOf(t, s, 1); p.X != start.X || p.Y != start.Y {
+			t.Fatalf("falling, the keys moved it from %v to %v", start, p)
+		}
+	}
+	if view, _ := s.View(s.players[1]); !view.Airborne {
+		t.Fatal("the view of a falling Character doesn't say it is airborne")
 	}
 }
 
@@ -155,7 +232,7 @@ func TestSpacePressedJustBeforeLandingJumpsOnLanding(t *testing.T) {
 	tickOn(c, s, jumpNow(1, 0, 0))
 	// How many ticks the jump lasts, from a copy.
 	dry, ticks := s.Clone(), 0
-	for moverOf(t, dry, 1).Jumping {
+	for moverOf(t, dry, 1).Airborne {
 		tickOn(c, dry)
 		ticks++
 	}
@@ -166,7 +243,7 @@ func TestSpacePressedJustBeforeLandingJumpsOnLanding(t *testing.T) {
 	for range 4 {
 		tickOn(c, s)
 	}
-	if !moverOf(t, s, 1).Jumping || posOf(t, s, 1).Z <= 0 {
+	if !moverOf(t, s, 1).Airborne || posOf(t, s, 1).Z <= 0 {
 		t.Fatal("Space pressed just before landing didn't jump on landing")
 	}
 }
@@ -228,7 +305,7 @@ func TestBodiesThatCantJumpDont(t *testing.T) {
 	c := jumpContent(t, func(m *MoverSpec) { m.JumpHeightMM = 0 })
 	s := joinedOn(c, 1)
 	tickOn(c, s, jumpNow(1, 0, 0))
-	if moverOf(t, s, 1).Jumping || posOf(t, s, 1).Z != 0 {
+	if moverOf(t, s, 1).Airborne || posOf(t, s, 1).Z != 0 {
 		t.Fatal("a Character with no jump height jumped")
 	}
 }

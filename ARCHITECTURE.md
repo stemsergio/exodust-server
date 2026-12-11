@@ -16,7 +16,15 @@
 >   and played it) and the game page and map editor in sections 5 and 13 (Sergio's requests that
 >   day, Claude's layout); on 2026-12-10, the committed jump and the new order of the plan in
 >   section 13 (Sergio's decisions that day, after Claude's research on skills, buffs and jumps),
->   and later that day protocol v6 in section 11 (plan step 12, written by Claude).
+>   and later that day protocol v6 in section 11 (plan step 12, written by Claude); on 2026-12-11,
+>   writing the fixes of exodustWeb's known bugs 1 to 6 (Sergio's reports that day, in
+>   `KNOWN_BUGS.md`): the endless walls in section 7, the game maker's page in section 5, protocol
+>   v7 in section 11, and their rows of the decision log and defaults in section 13; the options
+>   for map documents version 3 went to `MAPS.md`, for Sergio to choose. Later that day, once
+>   Sergio chose the layered grid: map documents version 3 in sections 2, 5, 7 and 9, protocol v8
+>   in section 11, and their rows of the decision log and defaults in section 13. Then the landing
+>   styles of known bug 21 (Sergio asked for both, Classic and Dynamic, to test): protocol v9 in
+>   section 11, and its row of the decision log and defaults in section 13.
 > - Decisions: each section says who proposed what and who decided it; section 13 lists them all
 >   with dates. Since 2026-12-04 Sergio is the architect and chooses; Claude proposes options with
 >   pros, cons and a recommendation, and writes the code.
@@ -51,7 +59,7 @@ Claude's).
 | Word | Meaning |
 |---|---|
 | **Realm** | A world, WoW style. One game-server process runs one realm |
-| **Map** | A level's design document, made in exodustWeb's map editor: a grid of floor cells (the walls come from it), spawn points and placed entities (since step 6), pieces (since 2026-12-06); later, wall types |
+| **Map** | A level's design document, made in exodustWeb's map editor: a grid of floor cells (the walls come from it), spawn points and placed entities (since step 6), pieces (since 2026-12-06); since version 3 (2026-12-11, `MAPS.md`) each cell's level, wall runs and areas; later, diagonal half cells, ramps and wall types |
 | **Instance** | One running copy of a map, with its own loop, state and players. A realm has one open-world instance; dungeons, events and matches will be more |
 | **Prefab** | A template for entities (Unity's word; a scene in Godot): which components, their starting values, and the name of the model clients draw it as |
 | **Entity** | One thing in an instance, spawned from a prefab: an id plus its components. A map may place an entity and override some of its prefab's values |
@@ -112,7 +120,7 @@ strings. Systems are functions over them. A new mechanic is a new component plus
 | Control | who drives it (a player or a brain), held keys, where its driver looks (yaw), press buffer, disconnect tick | — |
 | Life | health, team | — |
 | Visual | that clients draw it, as its prefab's model | visible |
-| Mover | how it walks: top speed, acceleration, deceleration, air control, turn rate; whether it stood on something last tick | — |
+| Mover | how it walks: top speed, acceleration, deceleration, turn rate, how it jumps (air control: unused since 2026-12-11, every fall is committed), how long a press of Space waits, how it lands (Classic or Dynamic, and bracing: since 2026-12-11, known bug 21); whether it stood on something last tick, whether it is in the air, when it last landed, and whether it is braking | — |
 
 - **Switches, never "physics off".** Each aspect turns on or off by itself. A switch says "this
   does not apply", where a 0 looks like a tuned value. A switch and a 0 cost the same, about 1 ns
@@ -198,6 +206,16 @@ strings. Systems are functions over them. A new mechanic is a new component plus
 
 **Today** (step 6, 2026-12-05; Sergio ran it on 2026-12-09: he edited a map and played it, and it
 works; tests not run yet) all of the above but the wall types:
+- Map documents version 3 (2026-12-11, written by Claude on the layered grid Sergio chose that day;
+  not run yet): each cell's level, wall runs and areas, described in `MAPS.md`. The map editor has a
+  Height brush and sections to draw walls and areas; the server plays raised cells as solid blocks
+  and wall runs as boxes, with today's physics (section 7); the browser draws them (protocol v8,
+  section 11). Diagonal half cells and ramps are part of the format, refused until physics plays
+  them.
+- Since 2026-12-11 (Sergio, known bug 5) the maps and the prefabs are listed together on one page,
+  the game maker (`/GameMaker`, one entry in the site's menu), with a button for each kind of thing
+  to create (a map, a prefab, a box piece); each form is a page of its own. The server settings
+  (which map each realm plays) are a section of `/Options`.
 - exodustWeb has a `Prefabs` table and an editor (`/Prefabs`): one fieldset per component (body,
   collider, control, visual, mover), in metres, kilograms, seconds and degrees with at most three
   decimals. A prefab's name never changes, since maps name it; players spawn as `character`.
@@ -265,19 +283,29 @@ Three parts, as engines do it (Unity's tilemap colliders, Unreal's kill Z):
    editor. The only type is "solid"; later ones may add a material or damage, or let things
    through. **Today** grid walls exist (`sim/world.go`), and always block; wall types don't: step 6
    left them out while "solid" is the only one, because a choice with one option changes nothing
-   (Claude's default). They come with the second type.
+   (Claude's default). They come with the second type. They are the map's edges, and since
+   2026-12-11 they have no end (Sergio, known bug 2: characters left the map over them): from 1 m
+   below the world edge's floor to 1 m above its ceiling, so nothing jumps, climbs or is pushed
+   over them, and nothing reaches an empty cell to fall through. The browser still draws them
+   0.5 m high, a kerb that shows where the map ends.
 2. **Special walls are entities**: doors, destructible walls, one-way walls. They are few, so they
    can afford components.
 3. **The world edge is a rule of the instance**, neither a wall nor an entity, and nothing can
    switch it off. Whatever ends a tick outside the map's box (plus a margin) is dealt with: a
    Character goes back to a spawn point, anything else is removed (Claude's default). **Today**
    (step 4): `sim/rules.go`, with the map's box grown by 1 m on every side, 10 m below the floor
-   and 1 km above it.
+   and 1 km above it. Since the walls have no end it is the net under them (Sergio, 2026-12-11:
+   "the respawn stays"), for what doesn't collide and what a map places outside its floor.
 
 The floor under the cells (step 4) is part of the static world too: a flat plane at z = 0 under
-every floor cell, none under the empty ones, so whatever falls into one meets the world edge.
+every floor cell, none under the empty ones, so whatever falls into one meets the world edge
+(since the walls have no end, nothing that collides can reach one).
 Since 2026-12-06 the map's pieces join it as well (section 5): their boxes stop bodies like the
-walls, with the same exact sweep, and a body can stand on one.
+walls, with the same exact sweep, and a body can stand on one. Since map documents version 3
+(2026-12-11, `MAPS.md`) a raised cell is a solid block from the ground plane up to its level, so
+its sides are cliffs, and wall runs, the walls a designer draws along the grid's lines, are boxes
+rising their height above the higher floor beside them, or endless; both with the same sweep.
+Diagonals and ramps come next, with a new sweep and slopes.
 
 ## 8. The tick
 
@@ -321,7 +349,8 @@ What `sim` hands over every tick:
   shape, layer, mask. A body's index in the array is how both sides name it.
 - **The static world**, through an interface: "which solid boxes are near this box?". `sim`
   implements it with the level's walls (today's per-cell wall lookup) and, since 2026-12-06, the
-  boxes of the map's pieces (`sim/pieces.go`).
+  boxes of the map's pieces (`sim/pieces.go`); since 2026-12-11 the level's boxes include its raised
+  cells' blocks and its wall runs (`sim/world.go`), and its ground is each cell's level.
 - **The pair filter**, `func(a, b int) bool`, which must be symmetric. `sim` plugs in the ghost
   rule and immunity.
 
@@ -470,6 +499,27 @@ out), with Sergio's three choices of that day, on Claude's options:
   (jumping); it costs a byte only when it changes. It is the first piece of leak 3, which brings
   the other states and the tick each began. The welcome gives each prefab that jumps its
   `airAim`, so the browser keeps its camera within the same limit the server keeps the aim in.
+- **Today** (protocol v7, 2026-12-11, written by Claude for exodustWeb's known bugs 1, 3 and 4,
+  not run yet): the same messages with new meanings. On the ground a body turns to face its
+  driver's yaw, keys or not, so the camera stays behind it, and A, D and S walk sideways and back
+  (bug 4: the camera went round the body freely; Claude's reading, to confirm). A phone, whose
+  camera always looks north, sends the way its stick points as its yaw, with forward held, so
+  there the body faces where it walks. State 1 is "airborne", a fall as much as a jump (bug 3).
+  The yaw sim keeps is always the driver's own: limits on the aim are worked out from it (bug 1:
+  writing the air's limit over it left a phone walking askew after a jump, since a phone sends its
+  yaw again only when the stick moves). A page sends nothing until its Character shows up, then
+  starts its camera and its yaw where the Character faces; a new entity's yaw starts where it
+  faces too, so nothing turns before its driver asks.
+- **Today** (protocol v8, 2026-12-11, map documents version 3, written by Claude, not run yet): the
+  welcome's map carries each cell's level (rows like the floor's) and the wall runs (corners and
+  height in millimetres, 0 for endless); pieces' z counts from the ground plane. The browser draws
+  raised cells with their cliffs, and its camera follows the floor under your Character, gliding,
+  not its jumps.
+- **Today** (protocol v9, 2026-12-11, the landing styles of known bug 21, written by Claude, not
+  run yet): the input has a "brace" key (Ctrl or C), held; state 2 is "braking", braced on the
+  ground and still sliding, and the browser digs marks into the floor for it
+  (`wwwroot/game/marks.js`: where, how they look and how long they last are the browser's); the
+  welcome says which prefabs brace, so a phone shows its Brace button only to them.
 - Later, if the bot says so: fewer snapshots for far entities, a cap per snapshot for crowds,
   confirmed deltas if the game moves to UDP.
 
@@ -552,6 +602,15 @@ out), with Sergio's three choices of that day, on Claude's options:
 | 2026-12-09 | Times are stored and sent in UTC, and each browser shows them in its own time zone | Claude (the usual standard), on Sergio's report that the lists showed a time that wasn't his | Claude; for Sergio to confirm |
 | 2026-12-10 | Skills, talents and buffs will share one effects core, in the style of Unreal's Gameplay Ability System (effects with modifiers and tags), built after the jump; the jump comes first, for a social media video | Claude (the research and the core), Sergio (the order) | Sergio |
 | 2026-12-10 | The committed jump: you jump only from the ground and have no control until you land, wherever physics leaves you, so a jump is a bet that a ground attack can punish with a skillshot; jumps are slightly unpredictable by a seeded die whose spread depends on the kind of character (a prefab stat), and later on a jump skill (Sergio chose the die over Claude's "state plus die"); the first video shows the jump alone; bodies only turn about the vertical and never tip over; in the air the aim turns at most a set angle from the body, per prefab (30° to 90°, an owl 180°), and on landing the body faces halfway between the aim and itself. Rejected: a fully rigid body that tumbles (it can fall and not get up) | Sergio ("disruptive": not the jump every game has) | Sergio |
+| 2026-12-11 | Known bugs go in exodustWeb's `KNOWN_BUGS.md`, which the public bug list (plan step 16) first reads hardcoded | Sergio | Sergio |
+| 2026-12-11 | The map's edges are endless walls, and no one falls under the ground; the world edge's respawn stays (bug 2) | Sergio | Sergio |
+| 2026-12-11 | Every fall is committed like a jump; moves in the air may come later, as abilities (bug 3). It overrules Claude's reading of 2026-12-10 that a fall keeps its air control | Sergio | Sergio |
+| 2026-12-11 | The camera stays tied to the character (bug 4), read as: on the ground the body faces where its driver looks, so W, S, A and D walk forward, back and sideways; on a phone the stick's direction is where it looks | Sergio (the bug), Claude (the reading) | Claude, on Sergio's leave that day to ask nothing; for Sergio to confirm |
+| 2026-12-11 | The site's menu: no Home or Game; the maps and prefabs together in one page, the game maker, whose buttons open each form on its own page; the server settings inside Options (bug 5) | Sergio | Sergio; the page's name and layout are Claude's |
+| 2026-12-11 | The prefab editor shows the jump's launch speed, worked out as the server does (bug 6) | Sergio | Sergio |
+| 2026-12-11 | Map documents version 3: the layered grid (each cell's level, cliffs, 45° half cells, ramps, wall runs with heights, areas), with its smaller choices (quarter-metre levels in one character per cell, numpad names for half cells and ramps, 5 m cells, version 2 read as level 0); 45° first for geometry not square to the axes; built in the order: format and server, editor and browser, diagonals, ramps and steps (`MAPS.md`) | Claude (options: layered grid, blockout brushes, terrain heightfield; recommended the layered grid) | Sergio ("yes, build it") |
+| 2026-12-11 | Sections that open and close (`<details>`) stay as the user left them | Sergio | Sergio; kept in the browser, and only the user's own clicks count: Claude's |
+| 2026-12-11 | Known bug 21 (a jump pressed just before landing kept the speed, jump after jump): two landings, both built to test and switched per prefab and from Options: Classic, a short stand on the ground before the next jump; Dynamic, a jump at once after a burst of what the legs and the ground would do, plus a brace (Ctrl, the future crouch) that brakes hard, marks the floor and will cost health; how long a press of Space waits becomes a setting too. One may go after Sergio's test | Claude (Classic), Sergio (Dynamic and the brace) | Sergio: build both and test |
 
 Defaults Claude chose while writing this, for Sergio to confirm or change:
 - Entity ids carry a generation counter (section 4).
@@ -563,8 +622,9 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
 - The game server checks the 1024 cap again, as `sim.MaxPlayersPerInstance`.
 - This file lives in `exodust-server/`, next to `COORDINATES.md`.
 - Step 3: the Character's box is a 0.50 m square around keshin-chibi, 0.52 m high; Characters
-  spawn facing south, towards the camera, until they face where they walk (step 5); walls are
-  0.5 m high on the server, as the browser draws them; the garden chair stands in the middle of
+  spawn facing south, towards the camera, until they face where they walk (step 5; since
+  2026-12-11, where their player looks); walls are 0.5 m high on the server, as the browser draws
+  them (endless on the server since 2026-12-11, Sergio's bug 2); the garden chair stands in the middle of
   the map's last floor cell; an input with "seq" 0 counts as not numbered (typed by hand); a page
   that speaks another protocol version is closed with 4003 and asked to reload.
 - Step 4: Characters are 60 kg dynamic capsules with no friction (walking is the controller's
@@ -707,3 +767,59 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
     name what is under the mouse. A chosen cell lists up to 40 things that stand on it.
   - Times read year-month-day and hours 0 to 23 (`2026-12-09 15:45`), the same in every language;
     their tooltip names the time zone.
+- The fixes of known bugs 1 to 6 (2026-12-11, written by Claude while Sergio asked not to be
+  asked anything; not run yet):
+  - Endless walls reach from 1 m below the world edge's floor (-11 m) to 1 m above its ceiling
+    (1 001 m); beyond either, a body is already gone. No see-through barrier is drawn above the
+    0.5 m kerb.
+  - A body that gravity doesn't pull (switched off, or not dynamic) never falls: it walks wherever
+    it is, with full control, as on the ground.
+  - A new entity starts standing and looking the way it faces; a Character the world edge brings
+    back stands at its spawn point. On landing, the turn halfway to the aim is that tick's turn; the
+    body turns on towards the aim from the next tick.
+  - Walking back and sideways is as fast as forward.
+  - The phone's stick keeps its 8 directions and sends them as the yaw, with forward held; let go,
+    the body keeps facing the last one.
+  - The protocol went to version 7 although no message changed shape: their meaning did, and a page
+    from before must reload.
+  - The game maker's page is `/GameMaker`; `/Maps`, `/Prefabs` and `/Server` lead to it or to
+    Options. Privacy stays in the menu (the bug didn't mention it).
+  - The launch speed shows in m/s with two decimals, "(it can't jump)" at 0 m.
+- Map documents version 3 (2026-12-11, written by Claude after Sergio chose the layered grid):
+  - A raised cell is a solid block from the ground plane up; the browser draws it as a 5 cm tile at
+    its level on a cliff block. A level on an empty cell means nothing, and the editor writes 0.
+  - Wall runs are 5 cm thick, centred on their line, and reach 2.5 cm past their ends; each piece
+    rises its height above the higher of the two cells beside it. Endless ones are drawn like the
+    map's edges, a kerb 0.5 m above their floor; walls with a height at their height, in brown.
+  - An entity's or piece's z counts from the floor under it (the docs always said "above the
+    floor"); the world's ceiling is 1 km above the ground plane, whatever the level.
+  - The camera follows the floor under your Character, gliding most of the way in about a third
+    of a second, so steps don't jolt it and jumps don't shake it.
+  - The editor: the Height brush paints in quarter metres (H); walls are drawn by dragging from a
+    corner along one line of the grid (W) and are never dragged once drawn; areas are dragged out
+    (A) and named after their kind, `goal-1`, editable; Select reaches walls and areas only when
+    no thing is under the mouse.
+  - Up to 10 000 wall runs and 1 000 areas per map.
+- The landing styles (2026-12-11, known bug 21, written by Claude; not run yet):
+  - Both styles' numbers are stats of the prefab's mover, so each kind of character can land its
+    own way and no migration is needed; Options edits the players' prefab, `character`, saved
+    like the prefab editor saves it, so the game servers reload it within seconds.
+  - Defaults: Dynamic; a classic landing of 0.1 s; a dynamic grip of 0.2 s; bracing brakes at
+    60 m/s² (from 10 m/s to a walk in about 4 ticks); a press of Space waits 0.2 s, as the input
+    buffer always did. Times round to the nearest tick; a buffer of 0 still counts a press on its
+    own tick. Limits: up to 1 s for the landing and the grip, 0.5 s for the buffer, 1 000 m/s² for
+    the brace.
+  - The grip is the ticks of the grip less those already stood since landing, each one the
+    legs' and the ground's usual tick (`Walk`), all at once before the jump. A Classic character
+    walks during its landing; a waiting press jumps as soon as it ends, if still in the buffer.
+  - Bracing is the Dynamic landing's only: a Classic character ignores the key. Braced, the body
+    still turns towards where its driver looks, but neither walks nor jumps; a press of Space
+    waits in the buffer. It is "braking" while it still slides faster than 0.5 m/s, whatever
+    threw it (a run, a push, later a hit), so standing braced leaves no marks, and the small
+    speeds of bodies pressed together don't count. At 60 m/s² a slide is short: from 8 m/s about
+    40 cm, two or three strips of marks; a softer brace slides further.
+  - The brace is held on both Ctrl keys and C: Ctrl + W, the browser's "close the tab", can't be
+    stopped by a page, so while the game has the mouse the page asks before it goes. On phones, a
+    Brace button beside the Jump button.
+  - Marks: two 7 cm grooves 20 cm apart, a strip per 15 cm slid, fading over 20 s, at most 400 on
+    screen.

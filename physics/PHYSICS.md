@@ -28,6 +28,14 @@
 > - Edited by Claude on 2026-12-10: M2 moved ahead of M6 and became the committed jump, and the
 >   "Jump" bullet in 2.12 (Sergio's decisions that day); later that day M2's status and how the
 >   jump is built, in 2.12 (plan step 12, written by Claude).
+> - Edited by Claude on 2026-12-11, writing the fixes of exodustWeb's known bugs: in 2.12, a fall is
+>   as committed as a jump and air control is no longer used (Sergio's decision, bug 3; it overrules
+>   Claude's reading of 2026-12-10), and a body faces where its driver looks (Claude's reading of
+>   Sergio's bug 4, to confirm); in 2.13, the map's walls have no end (Sergio's decision, bug 2).
+>   Later that day, in 2.13, the blocks of raised cells and the wall runs of map documents version 3
+>   (Sergio chose the layered grid that day, on Claude's options in `../MAPS.md`); then, in 2.12,
+>   the two landings and the brace (known bug 21: Sergio asked for both, Classic being Claude's
+>   proposal and Dynamic, with the brace, his; written by Claude, the numbers Claude's defaults).
 
 What the server simulates, in what order to build it, what it costs, and what we skip.
 Lives with the engine it describes, Isaac, in `exodust-server/physics`; the game-specific parts
@@ -41,7 +49,7 @@ your machine will differ by ±2×. Costs marked **est.** are estimates.
 Tags used below: **Off** = something in the original list that is not quite right.
 **Missing** = not in the original list but needed. **Skip** = not worth doing (now or ever).
 
-Last updated: 2026-12-10 (before that, 2026-12-04 and 2026-10-08)
+Last updated: 2026-12-11 (before that, 2026-12-10, 2026-12-04 and 2026-10-08)
 
 ---
 
@@ -382,8 +390,11 @@ Most of the "feel" of the game lives here.
   character), and a jump skill will narrow it later, through the effects core. In the air the
   aim turns at most a set angle from the body, a stat per prefab (30° to 90°; an owl 180°), and on
   landing the body faces halfway between the aim and itself. No coyote time and no apex tricks:
-  they are the "every game" jump Sergio wants to avoid. A body that walks off a ledge without
-  jumping keeps its air control (Claude's reading, 2026-12-10: Sergio spoke of jumping).
+  they are the "every game" jump Sergio wants to avoid. **A fall is committed too** (Sergio,
+  2026-12-11, known bug 3): a body that walks off a ledge, or is pushed off, has no control and
+  the same limit on its aim until it lands; moves in the air may come later, as abilities. (Claude
+  had read on 2026-12-10 that a fall kept its air control, since Sergio spoke of jumping.) A body
+  that gravity doesn't pull never falls, so it walks wherever it is, as on the ground.
 - **The height is exact on the engine's steps.** The textbook `v0 = √(2gh)` assumes smooth time;
   the engine steps (speed first, then position: semi-implicit Euler), and from `v0` it climbs only
   `v0²/2g − v0/2`: 10 cm short on a 1.2 m jump that takes 0.4 s at 30 ticks per second. Rather
@@ -394,9 +405,29 @@ Most of the "feel" of the game lives here.
 
   How it is built (plan step 12, 2026-12-10, Claude): `physics/jump.go` (the speed),
   `sim/jump.go` (the die, the aim within its limit, the landing turn) and `sim/move.go` (steer:
-  Space, read once per press through the input buffer; no legs and no turning while `Jumping`).
+  Space, read once per press through the input buffer; no legs and no turning while `Airborne`,
+  which a jump sets, and since 2026-12-11 also the end of any step that leaves a falling body with
+  nothing under it). The aim's limit is worked out from what the player sent, never written over it
+  (2026-12-11, known bug 1: a phone that never sent its direction again walked askew after landing).
   The prefab's stats: `jumpHeight` (1 m), `jumpSpread` (0.05), `jumpTilt` (5°) and `airAim` (60°),
   Claude's defaults.
+- **The landing: two styles, to test** (2026-12-11, known bug 21 in exodustWeb's `KNOWN_BUGS.md`).
+  A press of Space made just before landing waited in the input buffer and fired on the landing
+  tick, and a jump leaves with the speed the body has: the ground never got a tick to slow it,
+  nor the legs to turn it, so chained jumps kept the first one's speed. Sergio asked for both
+  fixes, to switch between them per prefab (`landing`) and from exodustWeb's Options:
+  - **Classic** (Claude's proposal): after landing the body stands `landingTime` on the ground
+    (0.1 s: 3 ticks), its legs and the ground at work, before a waiting press jumps.
+  - **Dynamic** (Sergio's): it jumps at once, but first gets, in one go, what its legs and the
+    ground would have done in `landingGrip` (0.2 s: 6 ticks), less the ticks it already stood
+    since landing: `Walk` run that many times. A throw against the keys is damped over a few
+    land-jumps, legs that don't ignore physics. Holding the brace key (Ctrl or C; Ctrl will be
+    crouching) on the ground plants the feet: no walking or jumping, and the ground takes
+    `braceDecel` (60 m/s², 2 m/s a tick); snapshots say "braking" (state 2) while it still slides,
+    and the browser marks the floor. Sergio's idea is that bracing costs some
+    health; that waits for health (the effects core).
+  - `jumpBuffer` (0.2 s), how long a press of Space waits, is a stat per prefab too; it was the
+    input buffer's 6 ticks. Times round to the nearest tick. The numbers are Claude's defaults.
 - Rejected alternative: kinematic "move and slide" controllers (common in shooters). They make
   mass-based pushing, knockback and impact damage much harder, which are core here.
 
@@ -410,14 +441,20 @@ against static boxes.
   take speed away, so asking to walk can't cancel a push or a knockback.
 - The ground takes speed away, `Decel` per tick: all of it when the player asks for nothing, and
   otherwise the part they don't ask for (sideways, or beyond `Speed`). In the air nothing is taken
-  away, and the legs push with `AirControl` (30 %) of `Accel`.
+  away, and the legs push with `AirControl` (30 %) of `Accel`: the engine still offers it, but
+  since 2026-12-11 the game never walks a body in the air (every fall is committed, 2.12), so the
+  prefab's air control is unused.
 - Grounded: a contact that pushed the body up at least as steeply as 45° in the last step
   (a hit on the ground, or a body underneath). Steps, slopes and snapping come with M8.
 - The way to walk is where the player looks (the yaw, sent by the browser) plus a fixed turn per
   key (forward 0°, right 90°, back 180°, left 270°, the diagonals between), so no arctangent is
-  needed. The body turns to face it at most `TurnRate` per tick.
-- Characters (Claude's defaults): 2 m/s, full speed in 4 ticks, stopped in 3, 30 % air control,
-  turning 720° per second. A 20 m/s knockback takes about a second to wear down.
+  needed. On the ground the body turns to face the yaw itself, keys or not, at most `TurnRate` per
+  tick, so the camera stays behind it and A and D walk sideways (since 2026-12-11, known bug 4,
+  Claude's reading to confirm; until then it turned to face where it walked). A phone sends the way
+  its stick points as the yaw, so there it still faces where it walks.
+- Characters (Claude's defaults): 2 m/s, full speed in 4 ticks, stopped in 3, 30 % air control
+  (unused since 2026-12-11), turning 720° per second. A 20 m/s knockback takes about a second to
+  wear down.
 
 ### 2.13 Static world
 
@@ -430,6 +467,15 @@ against static boxes.
   off (`../ARCHITECTURE.md` section 7).
 - Today the static world is the map's grid walls, kept per 5 m cell, and its floor (`sim/world.go`).
   `physics` reaches them through the `StaticWorld` interface (`../ARCHITECTURE.md` section 9).
+  The grid walls are the map's edges and have no end (Sergio, 2026-12-11, known bug 2): they reach
+  from below the world edge's floor to above its ceiling, so nothing jumps, climbs or is pushed over
+  them. Until then they were 0.5 m high, and the 1 m jump cleared them.
+- Map documents version 3 (`../MAPS.md`: the layered grid, Sergio's choice of 2026-12-11) adds two
+  kinds of box to the static world, with no change to the engine: a raised cell is a solid block
+  from the ground plane up to its level (its top is ground, its sides are cliffs), and a wall run
+  is a 5 cm box along a line of the grid, rising its height above the higher floor beside it, or
+  endless. Next: a wall along a 45° line, with a sweep that slides along it, and then slopes and
+  steps (M8).
 - Walls stop bodies by an exact sweep, axis by axis, of each body's square footprint (its
   `Bounds`): no speed tunnels through a wall, and bodies slide across the joints between wall
   pieces without catching. Against walls a capsule is square, so it stops flush at an outside
