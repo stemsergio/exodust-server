@@ -22,7 +22,8 @@
 // the welcome; 9 (2026-12-11, known bug 21: the landing styles), the "brace"
 // key in inputs (Ctrl or C), state 2 (braking: braced and still sliding,
 // which clients mark on the floor), and each prefab that braces saying so in
-// the welcome.
+// the welcome; 10 (2026-12-15, the built map of ../MAPS.md), the map in the
+// welcome as built: its bounds and the solids clients draw, no cells.
 //
 // Every message carries the version: JSON ones as "v", binary ones in their
 // second byte. A page from before an update speaks an older one: the server
@@ -33,7 +34,7 @@
 //	first message  the token from exodustWeb (a JWT signed with the key both
 //	               share, issued by TokenIssuer for TokenAudience)
 //	then           Input, as JSON:
-//	               {"v":9,"type":"input","seq":17,"forward":true,"back":false,
+//	               {"v":10,"type":"input","seq":17,"forward":true,"back":false,
 //	                "left":false,"right":true,"jump":false,"brace":false,"yaw":1073741824}
 //	               every time the held keys change, and while the camera turns
 //	               (at most once per tick). forward, back, left and right are
@@ -58,29 +59,33 @@
 // Server -> client:
 //
 //	Welcome, as JSON text, once, after the token is accepted:
-//	  {"v":9,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
-//	   "map":{"name":"Arena","cellMm":5000,"floor":["##.",".##"],
-//	          "levels":["040","000"],"walls":[[-7500,0,-2500,0,1500],[2500,5000,2500,0,0]],
-//	          "pieces":[[3,-5000,2500,0,2],[3,0,2500,1000,1]]},
+//	  {"v":10,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
+//	   "map":{"name":"Arena","bounds":[-7500,7500,-5000,5000],
+//	          "solids":[{"look":"ground","box":[-7500,2500,0,5000,-50,1000]},
+//	                    {"look":"edge","box":[-7550,2550,5000,5050,-50,1500]},
+//	                    {"look":"fence","corners":[[0,0,-50],[2000,0,-50],...],"faces":[[0,2,1],...]}],
+//	          "pieces":[[3,-5000,2500,1000,2],[3,0,2500,1000,1]]},
 //	   "prefabs":[{"id":1,"name":"character","model":"keshin-chibi","airAim":715827882,"brace":true},
 //	              {"id":2,"name":"garden-chair","model":"garden-chair"},
 //	              {"id":3,"name":"stone-block","model":"stone-block"}]}
 //	  "you" is your player number: the entity whose player is "you" is yours.
-//	  "snapshotRate" is how many snapshots come per second. "map" is the grid
-//	  being played, for drawing (row 0 is the north edge; "#" floor, "."
-//	  empty), and its pieces: the static props it is built from, which never
-//	  change and never come in snapshots. "levels" (since version 8; left out
-//	  when every cell is at level 0) gives each cell's level in rows like the
-//	  floor's, one character per cell from "0123456789", then "a" to "z" and
-//	  "A" to "Z" (levels 0 to 61), each level a quarter metre: a raised cell is
-//	  a solid block up to its level. "walls" (since version 8; left out when
-//	  there are none) are the wall runs, each [x1, y1, x2, y2, height] in whole
-//	  millimetres: two corners of the grid, and how far it rises above the
-//	  higher floor beside it, 0 for an endless wall (drawn like the map's
-//	  edges). Each piece is [prefab, x, y, z, turns]: a prefab id from
-//	  "prefabs", where it stands in whole millimetres (z from the ground plane:
-//	  on a raised cell it includes the cell's level), and which way it faces in
-//	  quarter turns clockwise from north (0 north, 1 east, 2 south, 3 west).
+//	  "snapshotRate" is how many snapshots come per second. "map" is the map
+//	  being played, as built (since version 10; until then the map editor's
+//	  grid, which clients rebuilt): "bounds" is its rectangle seen from above,
+//	  [west, east, south, north] in whole millimetres; "solids" are the solids
+//	  clients draw, each with its "look" (what to draw it as, by name:
+//	  "ground" for floors, whose tops are floor and sides cliffs, "edge" for
+//	  the kerbs that show where the map ends, "fence" for walls with a height;
+//	  each client picks the art, and draws a look it doesn't know plainly) and
+//	  its shape in whole millimetres: a "box", [west, east, south, north,
+//	  bottom, top], or a hull, its "corners" as [x, y, z] and its "faces" as
+//	  the indices of their corners, counter-clockwise seen from outside.
+//	  Solids that only collide, like the endless walls at the map's edges, are
+//	  not sent: their collisions are the server's. Then its pieces: the static
+//	  props it is built from, which never change and never come in snapshots.
+//	  Each piece is [prefab, x, y, z, turns]: a prefab id from "prefabs", where
+//	  it stands in whole millimetres, and which way it faces in quarter turns
+//	  clockwise from north (0 north, 1 east, 2 south, 3 west).
 //	  Only the pieces clients draw are listed; their collisions are the
 //	  server's. "prefabs" says what each prefab is drawn
 //	  as: a model name, never a file ("" for a prefab nobody sees). Which file
@@ -109,7 +114,7 @@
 package protocol
 
 // Version is the version of the messages, sent in every one of them.
-const Version = 9
+const Version = 10
 
 // Closing codes.
 const (
@@ -151,16 +156,23 @@ type Welcome struct {
 	Prefabs      []Prefab `json:"prefabs"`
 }
 
-// Map is the map being played, for drawing: the same grid the server
-// collides against, so what you see is what stops you, and the pieces the
-// clients draw.
+// Map is the map being played, for drawing, as built (since version 10): the
+// solids clients draw, from the same built map the server collides against,
+// and the pieces the clients draw.
 type Map struct {
 	Name   string     `json:"name"`
-	CellMM int64      `json:"cellMm"`
-	Floor  []string   `json:"floor"`
-	Levels []string   `json:"levels,omitempty"` // since version 8: each cell's level; left out: all at level 0
-	Walls  [][5]int32 `json:"walls,omitempty"`  // since version 8: each [x1, y1, x2, y2, height] in mm; height 0: endless
-	Pieces [][5]int32 `json:"pieces"`           // each [prefab, x mm, y mm, z mm, quarter turns from north]
+	Bounds [4]int32   `json:"bounds"` // west, east, south, north, in mm
+	Solids []Solid    `json:"solids"` // the ones clients draw
+	Pieces [][5]int32 `json:"pieces"` // each [prefab, x mm, y mm, z mm, quarter turns from north]
+}
+
+// Solid is one solid of the map a client draws: a box, or a hull's corners
+// and faces, in mm.
+type Solid struct {
+	Look    string     `json:"look"`              // what to draw it as: "ground", "edge", "fence"...
+	Box     *[6]int32  `json:"box,omitempty"`     // west, east, south, north, bottom, top
+	Corners [][3]int32 `json:"corners,omitempty"` // a hull's corners: x, y, z
+	Faces   [][]int    `json:"faces,omitempty"`   // a hull's faces: corners' indices, counter-clockwise seen from outside
 }
 
 // Prefab tells a client what one prefab is drawn as. Snapshots name prefabs

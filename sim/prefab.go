@@ -108,20 +108,21 @@ const (
 )
 
 // DefaultContent is what the server plays when exodustWeb has no map for it
-// or can't be reached: the built-in Z, players as keshin-chibi Characters,
-// and a garden chair in the middle of the Z's south-east cell.
-func DefaultContent() *Content { return builtinContent(DefaultLevel()) }
+// or can't be reached: the built-in Z, players as keshin-chibi Characters
+// appearing in the middle of its cells, and a garden chair in the middle of
+// its south-east cell.
+func DefaultContent() *Content { return builtinContent(DefaultLevel(), zSpawns) }
 
 // builtinContent plays level lv with the built-in prefabs, players appearing
-// in the middle of its floor cells, and one garden chair in the middle of its
-// last floor cell, facing south. The data is this file's own, so an error is
-// a bug here, not bad input: it panics.
-func builtinContent(lv *Level) *Content {
-	c, err := NewContent(ContentSpec{Level: lv, Prefabs: builtinPrefabs()})
+// at spawns, and one garden chair at the last spawn point, facing south. The
+// data is this package's own, so an error is a bug here, not bad input: it
+// panics.
+func builtinContent(lv *Level, spawns []SpawnSpec) *Content {
+	c, err := NewContent(ContentSpec{Level: lv, Prefabs: builtinPrefabs(), Spawns: spawns})
 	if err != nil {
 		panic(err)
 	}
-	c.Placed = append(c.Placed, Placement{Prefab: gardenChairPrefab, Pos: lv.centres[len(lv.centres)-1], Heading: southFacing})
+	c.Placed = append(c.Placed, Placement{Prefab: gardenChairPrefab, Pos: c.Spawns[len(c.Spawns)-1].Pos, Heading: southFacing})
 	return c
 }
 

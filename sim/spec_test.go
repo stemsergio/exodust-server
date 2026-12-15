@@ -16,7 +16,7 @@ import (
 // built-in prefabs, character first. Each call has its own pointers, so a
 // test may change it freely.
 func validSpec() ContentSpec {
-	return ContentSpec{Level: testLevel, Prefabs: builtinPrefabs()}
+	return ContentSpec{Level: testLevel, Prefabs: builtinPrefabs(), Spawns: slices.Clone(testZ.spawns)}
 }
 
 func mustContent(t *testing.T, spec ContentSpec) *Content {
@@ -115,14 +115,18 @@ func TestNewContentRefusesBadDesigns(t *testing.T) {
 		{"a heading of a full turn", func(s *ContentSpec) {
 			s.Spawns = []SpawnSpec{{XMM: -3000, YMM: 1500, HeadingMilliDeg: fullTurnMilliDeg}}
 		}},
-		{"a spawn point over an empty cell", func(s *ContentSpec) { s.Spawns = []SpawnSpec{{XMM: -3000, YMM: -1500}} }},
+		{"a spawn point outside the map", func(s *ContentSpec) { s.Spawns = []SpawnSpec{{XMM: -3000, YMM: -3001}} }},
+		{"a spawn point too high", func(s *ContentSpec) { s.Spawns = []SpawnSpec{{XMM: -3000, YMM: 1500, ZMM: maxPlacedZMM}} }},
+		{"no spawn point", func(s *ContentSpec) { s.Spawns = nil }},
 		{"a spawn point far away", func(s *ContentSpec) { s.Spawns = []SpawnSpec{{XMM: 1 << 50}} }},
 		{"too many spawn points", func(s *ContentSpec) { s.Spawns = make([]SpawnSpec, MaxSpawns+1) }},
 		{"an entity of a prefab that doesn't exist", func(s *ContentSpec) { s.Placed = []PlacementSpec{{Prefab: "barrel"}} }},
 		{"an entity outside the map", func(s *ContentSpec) {
 			s.Placed = []PlacementSpec{{Prefab: "garden-chair", XMM: 4501, HeadingMilliDeg: 180_000}}
 		}},
-		{"an entity under the floor", func(s *ContentSpec) { s.Placed = []PlacementSpec{{Prefab: "garden-chair", ZMM: -1}} }},
+		{"an entity below the world edge's floor", func(s *ContentSpec) {
+			s.Placed = []PlacementSpec{{Prefab: "garden-chair", ZMM: -edgeFloorMM - 1}}
+		}},
 	}
 	for _, tc := range cases {
 		spec := validSpec()
@@ -137,7 +141,7 @@ func TestPlayersAppearAtTheMapsSpawnPoints(t *testing.T) {
 	spec := validSpec()
 	spec.Spawns = []SpawnSpec{
 		{XMM: 0, YMM: 1500, HeadingMilliDeg: 90_000}, // cell 0,1, facing east
-		{XMM: 0, YMM: 0, HeadingMilliDeg: 0},         // on the line between cells 0,1 and 1,1: it belongs to 1,1, floor too
+		{XMM: 0, YMM: 0, HeadingMilliDeg: 0},         // on the line between cells 0,1 and 1,1
 	}
 	c := mustContent(t, spec)
 	s := NewState(c)
@@ -164,12 +168,14 @@ func TestPlayersAppearAtTheMapsSpawnPoints(t *testing.T) {
 	}
 }
 
-func TestWithoutSpawnPointsPlayersUseTheFloorCells(t *testing.T) {
-	if len(testContent.Spawns) != len(testLevel.centres) {
-		t.Fatalf("got %d spawn points, want one per floor cell (%d)", len(testContent.Spawns), len(testLevel.centres))
+func TestTheTestZSpawnsInTheMiddleOfItsCells(t *testing.T) {
+	// The builder's spawn points for a map with none (grid_test.go): the
+	// middle of every floor cell, facing south, in reading order.
+	if len(testContent.Spawns) != len(testZ.centres) {
+		t.Fatalf("got %d spawn points, want one per floor cell (%d)", len(testContent.Spawns), len(testZ.centres))
 	}
 	for i, sp := range testContent.Spawns {
-		if sp.Pos != testLevel.centres[i] || sp.Heading != physics.HalfTurn {
+		if sp.Pos != testZ.centres[i] || sp.Heading != physics.HalfTurn {
 			t.Errorf("spawn point %d is %+v, want the centre of floor cell %d facing south", i, sp, i)
 		}
 	}

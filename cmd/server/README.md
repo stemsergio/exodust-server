@@ -25,7 +25,9 @@
 > `../../MAPS.md`): levels, wall runs and areas read, and levels and walls in the welcome.
 > Protocol v9 (the same day, Claude, for the landing styles Sergio asked to test, known bug 21):
 > the brace key, the braking state, and which prefabs brace in the welcome; the mover's landing
-> fields read.
+> fields read. The built map and protocol v10 (2026-12-15, Claude, on Sergio's decision that the
+> map editor's grid stays in the editor and his choice of convex solids first, `../../MAPS.md`):
+> the server reads maps built, never documents, and sends the solids browsers draw.
 
 Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
 
@@ -52,9 +54,10 @@ Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
   every 5 s (ETag / 304). The label changes with any prefab, so a new one reloads the world only
   when the map or one of its prefabs has a new revision. exodustWeb down: keep playing. No map:
   the built-in Z.
-- `content.go`: the map document (version 3 since 2026-12-11: each cell's level, wall runs and
-  areas, `../../MAPS.md`; version 2 still reads; with its entities' brains and, since 2026-12-06, its
-  pieces) and prefab documents (version 1; a piece's collider may be several boxes; since
+- `content.go`: the built map (version 1 since 2026-12-15, `../../MAPS.md`, "The built map": its
+  bounds, its solids, boxes or hulls, and its spawn points, entities with their brains, pieces and
+  areas, every height as it is; the editor's documents, with their grid, never reach this server)
+  and prefab documents (version 1; a piece's collider may be several boxes; since
   2026-12-10 a mover's jump, its four fields optional: no height, no jump; since 2026-12-11 its
   jump buffer and landing, optional too, though exodustWeb always sends them) as exodustWeb
   sends them, read into `sim`'s design data. Numbers in metres,
@@ -66,8 +69,8 @@ Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
   text, snapshots as binary). If a player has two tabs for a moment, their keys are combined and
   the yaw comes from the newest tab.
 - `protocol.go`: the server's side of the messages, which are defined in package `protocol`
-  (`../../protocol`, version 9): the welcome, with the map (its levels and wall runs too) and its pieces encoded once per map
-  (`encodeMap`), each jumping prefab's aim in the air and whether it braces, an entity as clients
+  (`../../protocol`, version 10): the welcome, with the map (its bounds and the solids browsers
+  draw, since version 10) and its pieces encoded once per map (`encodeMap`), each jumping prefab's aim in the air and whether it braces, an entity as clients
   see it (millimetres, 16-bit headings, its state: airborne, braking or neither), keys from an
   input (Space and the brace included),
   and the closing codes for the WebSocket library. The browser side is `wwwroot/game/net.js`,

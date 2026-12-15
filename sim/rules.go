@@ -8,7 +8,8 @@ import "exodust/server/physics"
 // world edge.
 
 // How far outside the map something may be before the world edge deals with
-// it: 1 m beyond the grid on every side, 10 m below the floor, 1 km above.
+// it: 1 m beyond its bounds on every side, 10 m below the ground plane (z =
+// 0), 1 km above.
 const (
 	edgeMarginMM = 1_000
 	edgeFloorMM  = 10_000
@@ -23,16 +24,16 @@ const (
 // Sergio's idea of a "safer" map border). Where a driven entity lands:
 // Claude's default, a spawn point picked by its slot, the same every time.
 //
-// Since 2026-12-11 the map's walls have no end (world.go), so nothing that
-// collides leaves the map any more; this rule stays as the net under them
-// (Sergio: "the respawn stays"), for what doesn't collide and for whatever a
-// map places outside its floor.
+// Since 2026-12-11 the map's edges are walls with no end (world.go), so
+// nothing that collides leaves the map any more; this rule stays as the net
+// under them (Sergio: "the respawn stays"), for what doesn't collide and for
+// whatever a map places outside its floor.
 func worldEdge(c *Content, s *State) {
-	lv := c.Level
-	west := physics.FromMM(lv.westMM() - edgeMarginMM)
-	east := physics.FromMM(lv.westMM() + int64(lv.width)*lv.cellMM + edgeMarginMM)
-	north := physics.FromMM(lv.northMM() + edgeMarginMM)
-	south := physics.FromMM(lv.northMM() - int64(lv.depth)*lv.cellMM - edgeMarginMM)
+	b := c.Level.bounds
+	west := physics.FromMM(b.WestMM - edgeMarginMM)
+	east := physics.FromMM(b.EastMM + edgeMarginMM)
+	north := physics.FromMM(b.NorthMM + edgeMarginMM)
+	south := physics.FromMM(b.SouthMM - edgeMarginMM)
 	floor, ceil := physics.FromMM(-edgeFloorMM), physics.FromMM(edgeCeilMM)
 
 	var gone []EntityID // collected first: removing moves rows around under the loop

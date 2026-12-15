@@ -24,7 +24,11 @@
 >   Sergio chose the layered grid: map documents version 3 in sections 2, 5, 7 and 9, protocol v8
 >   in section 11, and their rows of the decision log and defaults in section 13. Then the landing
 >   styles of known bug 21 (Sergio asked for both, Classic and Dynamic, to test): protocol v9 in
->   section 11, and its row of the decision log and defaults in section 13.
+>   section 11, and its row of the decision log and defaults in section 13. On 2026-12-15, Sergio's
+>   decision that the grid stays in the map editor (the built map) in section 5 and the decision
+>   log; Claude's review of the code against it, and the options, in `MAPS.md`. Later that day,
+>   once Sergio chose convex solids first, the built map as written in sections 2, 5, 7, 9 and 11,
+>   a row of the decision log and its defaults in section 13.
 > - Decisions: each section says who proposed what and who decided it; section 13 lists them all
 >   with dates. Since 2026-12-04 Sergio is the architect and chooses; Claude proposes options with
 >   pros, cons and a recommendation, and writes the code.
@@ -59,7 +63,7 @@ Claude's).
 | Word | Meaning |
 |---|---|
 | **Realm** | A world, WoW style. One game-server process runs one realm |
-| **Map** | A level's design document, made in exodustWeb's map editor: a grid of floor cells (the walls come from it), spawn points and placed entities (since step 6), pieces (since 2026-12-06); since version 3 (2026-12-11, `MAPS.md`) each cell's level, wall runs and areas; later, diagonal half cells, ramps and wall types |
+| **Map** | A level's design document, made in exodustWeb's map editor: a grid of floor cells (the walls come from it), spawn points and placed entities (since step 6), pieces (since 2026-12-06); since version 3 (2026-12-11, `MAPS.md`) each cell's level, wall runs and areas; later, diagonal half cells, ramps and wall types. Since 2026-12-15 the game plays it **built** (`MAPS.md`, "The built map"): exodustWeb turns it into world geometry, solids, and the server and browsers never see a cell |
 | **Instance** | One running copy of a map, with its own loop, state and players. A realm has one open-world instance; dungeons, events and matches will be more |
 | **Prefab** | A template for entities (Unity's word; a scene in Godot): which components, their starting values, and the name of the model clients draw it as |
 | **Entity** | One thing in an instance, spawned from a prefab: an id plus its components. A map may place an entity and override some of its prefab's values |
@@ -211,7 +215,11 @@ works; tests not run yet) all of the above but the wall types:
   Height brush and sections to draw walls and areas; the server plays raised cells as solid blocks
   and wall runs as boxes, with today's physics (section 7); the browser draws them (protocol v8,
   section 11). Diagonal half cells and ramps are part of the format, refused until physics plays
-  them.
+  them. Sergio decided on 2026-12-15 that the grid stays in the editor, and the game plays the map
+  built into one piece of world geometry: written by Claude the same day on convex solids, Sergio's
+  choice (not run yet). exodustWeb's `Models/BuiltMap.cs` builds a map when the game server asks
+  for it; the server plays its solids (section 7) and the browser draws them (protocol v10,
+  section 11).
 - Since 2026-12-11 (Sergio, known bug 5) the maps and the prefabs are listed together on one page,
   the game maker (`/GameMaker`, one entry in the site's menu), with a button for each kind of thing
   to create (a map, a prefab, a box piece); each form is a page of its own. The server settings
@@ -237,9 +245,9 @@ pieces themselves are not tried yet) the pieces and the models:
 - Map documents (still version 2: an optional field) have `pieces`: prefab, x, y, z, a heading of
   0, 90, 180 or 270, and the switches visible and active. Prefab documents (still version 1) may
   have a collider of shape `"boxes"`, filled by exodustWeb from the model, for pieces only.
-- The game server bakes them in `sim/pieces.go`: the static world is now the level and the pieces'
-  boxes, indexed by the level's cells (each box handed over once per lookup); the welcome lists
-  the visible pieces (section 11).
+- The game server bakes them in `sim/pieces.go`: the static world is the level and the pieces'
+  boxes, indexed by cells (each box handed over once per lookup; the level's cells until
+  2026-12-15, cells of 4 m of its own since); the welcome lists the visible pieces (section 11).
 - exodustWeb: a `Models` table (`Models/GameModel.cs`), the store (`Services/ModelStore.cs`), the
   catalog (`Services/ModelCatalog.cs`: names, the browser's list, uploads, the default pack, seeded
   on startup), the `.glb` reader and box writer (`Models/GlbFile.cs`), uploads at
@@ -277,17 +285,18 @@ pieces themselves are not tried yet) the pieces and the models:
 
 Three parts, as engines do it (Unity's tilemap colliders, Unreal's kill Z):
 
-1. **Grid walls.** Walls keep coming from the map's floor grid: each edge between floor and empty
-   is a wall, kept per cell so a lookup only reads the cells around a body. Cheap, which matters:
-   a 1 km map can have 80 000 of them. Each wall will have a **wall type**, painted in the
-   editor. The only type is "solid"; later ones may add a material or damage, or let things
-   through. **Today** grid walls exist (`sim/world.go`), and always block; wall types don't: step 6
-   left them out while "solid" is the only one, because a choice with one option changes nothing
-   (Claude's default). They come with the second type. They are the map's edges, and since
-   2026-12-11 they have no end (Sergio, known bug 2: characters left the map over them): from 1 m
-   below the world edge's floor to 1 m above its ceiling, so nothing jumps, climbs or is pushed
-   over them, and nothing reaches an empty cell to fall through. The browser still draws them
-   0.5 m high, a kerb that shows where the map ends.
+1. **Walls from the map.** Every edge between floor and empty is a wall. Since 2026-12-15
+   exodustWeb's builder makes them, merged along each line into runs, as solids of the built map
+   (until then the server derived them from the grid, kept per cell); the server keeps them in an
+   index of 4 m cells, so a lookup only reads the cells around a body. Each wall will have a
+   **wall type**, painted in the editor. The only type is "solid"; later ones may add a material
+   or damage, or let things through. **Today** the walls exist and always block; wall types
+   don't: step 6 left them out while "solid" is the only one, because a choice with one option
+   changes nothing (Claude's default). They come with the second type. They are the map's edges,
+   and since 2026-12-11 they have no end (Sergio, known bug 2: characters left the map over them):
+   from 1 m below the world edge's floor to 1 m above its ceiling, so nothing jumps, climbs or is
+   pushed over them, and nothing reaches an empty cell to fall through. The browser draws a kerb
+   0.5 m high where each stands, a solid of the built map that only shows.
 2. **Special walls are entities**: doors, destructible walls, one-way walls. They are few, so they
    can afford components.
 3. **The world edge is a rule of the instance**, neither a wall nor an entity, and nothing can
@@ -297,15 +306,17 @@ Three parts, as engines do it (Unity's tilemap colliders, Unreal's kill Z):
    and 1 km above it. Since the walls have no end it is the net under them (Sergio, 2026-12-11:
    "the respawn stays"), for what doesn't collide and what a map places outside its floor.
 
-The floor under the cells (step 4) is part of the static world too: a flat plane at z = 0 under
-every floor cell, none under the empty ones, so whatever falls into one meets the world edge
-(since the walls have no end, nothing that collides can reach one).
-Since 2026-12-06 the map's pieces join it as well (section 5): their boxes stop bodies like the
-walls, with the same exact sweep, and a body can stand on one. Since map documents version 3
-(2026-12-11, `MAPS.md`) a raised cell is a solid block from the ground plane up to its level, so
-its sides are cliffs, and wall runs, the walls a designer draws along the grid's lines, are boxes
-rising their height above the higher floor beside them, or endless; both with the same sweep.
-Diagonals and ramps come next, with a new sweep and slopes.
+The floors are part of the static world too. From step 4 to 2026-12-15 they were a flat plane at
+z = 0 under every floor cell, a height under each point; since then they are solids like the
+walls: slabs the builder merges from the cells of one level, from 5 cm under the ground plane up
+to their level, so a raised one's sides are cliffs (map documents version 3, 2026-12-11,
+`MAPS.md`). Nothing is under an empty cell, so whatever falls into one meets the world edge (since
+the walls have no end, nothing that collides can reach one). Since 2026-12-06 the map's pieces
+join the static world as well (section 5): their boxes stop bodies like the walls, and a body can
+stand on one. Wall runs, the walls a designer draws along the grid's lines, are boxes rising their
+height above the higher floor beside them, or endless. Every solid of a map is a box so far, swept
+exactly as before; physics plays solids at any angle too (hulls, since 2026-12-15), which the
+editor's diagonals and ramps will use next.
 
 ## 8. The tick
 
@@ -347,10 +358,10 @@ A.
 What `sim` hands over every tick:
 - **The bodies**, one flat array: position, velocity, inverse mass, gravity switch and scale,
   shape, layer, mask. A body's index in the array is how both sides name it.
-- **The static world**, through an interface: "which solid boxes are near this box?". `sim`
-  implements it with the level's walls (today's per-cell wall lookup) and, since 2026-12-06, the
-  boxes of the map's pieces (`sim/pieces.go`); since 2026-12-11 the level's boxes include its raised
-  cells' blocks and its wall runs (`sim/world.go`), and its ground is each cell's level.
+- **The static world**, through an interface: "which solids are near this box?". `sim` implements
+  it with the built map's solids that collide (`sim/world.go`) and, since 2026-12-06, the boxes of
+  the map's pieces, in an index of 4 m cells (`sim/pieces.go`). Until 2026-12-15 it also answered
+  the ground's height under a point; floors are solids now, like the walls.
 - **The pair filter**, `func(a, b int) bool`, which must be symmetric. `sim` plugs in the ghost
   rule and immunity.
 
@@ -383,8 +394,7 @@ type Body struct {
 }
 
 type StaticWorld interface {
-	SolidsNear(area Box, into []Box) []Box // the walls that could touch area
-	GroundAt(x, y Fixed) (Fixed, bool)     // the floor's height under a point, if any
+	SolidsNear(area Box, into []Solid) []Solid // the solids that could touch area: boxes, or hulls at any angle
 }
 
 type Contact struct {
@@ -402,6 +412,9 @@ keeps one per instance, outside the world's state. Two choices inside it are Ser
 options of 2026-12-04 (option A both times): walls stop bodies by an exact sweep of their square
 footprint, so no speed tunnels through one and nothing catches at the joints between wall pieces;
 and the floor is a flat plane under the floor cells, with no seams (`physics/PHYSICS.md` 2.13).
+Since 2026-12-15 floors are slabs, and slabs that only touch don't catch either; near a solid
+that is not a box, a body moves along its step to the first face and slides along it instead (as
+in Quake and Unreal), stopping 0.12 mm short of faces not square to the axes.
 Between bodies, capsules are round, and the solver pushes by mass: players block each other. `sim`
 passes no pair filter yet, and drops the contacts until damage needs them (M7).
 
@@ -515,6 +528,11 @@ out), with Sergio's three choices of that day, on Claude's options:
   height in millimetres, 0 for endless); pieces' z counts from the ground plane. The browser draws
   raised cells with their cliffs, and its camera follows the floor under your Character, gliding,
   not its jumps.
+- **Today** (protocol v10, 2026-12-15, the built map, written by Claude, not run yet): the
+  welcome's map is the map as built, never its cells: its bounds, and the solids browsers draw,
+  each a box or a hull's corners and faces with a look (ground, edge, fence). The endless walls
+  stay on the server. The browser draws one mesh per look, a line every metre on the floor, and
+  takes the floor under a Character from the floors' tops at or below its feet.
 - **Today** (protocol v9, 2026-12-11, the landing styles of known bug 21, written by Claude, not
   run yet): the input has a "brace" key (Ctrl or C), held; state 2 is "braking", braced on the
   ground and still sliding, and the browser digs marks into the floor for it
@@ -611,6 +629,8 @@ out), with Sergio's three choices of that day, on Claude's options:
 | 2026-12-11 | Map documents version 3: the layered grid (each cell's level, cliffs, 45° half cells, ramps, wall runs with heights, areas), with its smaller choices (quarter-metre levels in one character per cell, numpad names for half cells and ramps, 5 m cells, version 2 read as level 0); 45° first for geometry not square to the axes; built in the order: format and server, editor and browser, diagonals, ramps and steps (`MAPS.md`) | Claude (options: layered grid, blockout brushes, terrain heightfield; recommended the layered grid) | Sergio ("yes, build it") |
 | 2026-12-11 | Sections that open and close (`<details>`) stay as the user left them | Sergio | Sergio; kept in the browser, and only the user's own clicks count: Claude's |
 | 2026-12-11 | Known bug 21 (a jump pressed just before landing kept the speed, jump after jump): two landings, both built to test and switched per prefab and from Options: Classic, a short stand on the ground before the next jump; Dynamic, a jump at once after a burst of what the legs and the ground would do, plus a brace (Ctrl, the future crouch) that brakes hard, marks the floor and will cost health; how long a press of Space waits becomes a setting too. One may go after Sergio's test | Claude (Classic), Sergio (Dynamic and the brace) | Sergio: build both and test |
+| 2026-12-15 | The grid's limits (5 m cells, levels, 45° half cells) are the map editor's alone: the game, server and browser, plays the map built into one piece of world geometry, like any game's map, against future technical limits rather than for the player. It overrules "45° first" in physics (2026-12-11). exodustWeb builds it (Claude's reading, to confirm); its shapes in `MAPS.md` | Sergio | Sergio |
+| 2026-12-15 | The built map's shapes: convex solids first, boxes and hulls at any angle, with a sweep that slides along their faces; triangle meshes may join later as a second kind of shape, as may terrain heights | Claude (options: convex solids, a triangle mesh; recommended convex solids; and that the two can live together) | Sergio ("sólidos primero") |
 
 Defaults Claude chose while writing this, for Sergio to confirm or change:
 - Entity ids carry a generation counter (section 4).
@@ -823,3 +843,27 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
     Brace button beside the Jump button.
   - Marks: two 7 cm grooves 20 cm apart, a strip per 15 cm slid, fading over 20 s, at most 400 on
     screen.
+- The built map (2026-12-15, written by Claude after Sergio chose convex solids; not run yet):
+  - exodustWeb builds a map each time the game server asks for a new version of it, storing
+    nothing (no migration). The built map has a version of its own, 1; the server reads only it,
+    and tells an older exodustWeb, which sends the document, to update.
+  - Floors: cells of one level merged into rectangles, as wide as they go, then as deep; slabs
+    from 5 cm under the ground plane. Edges: runs along each line while the floor beside stays at
+    one level, each an endless wall that isn't drawn plus a kerb 0.5 m high that doesn't collide; a
+    run along X that ends at an outside corner reaches 5 cm further, where the browser used to draw
+    a post. Wall runs with a height are fences from 5 cm under the ground plane. A map without
+    spawn points gets one in the middle of every floor cell, as the server used to give it.
+  - Looks: "ground", "edge" and "fence"; a look a client doesn't know is drawn plain grey. The
+    welcome sends only the solids that are drawn.
+  - Every height in the built map is as it is; the server takes spawn points, entities and pieces
+    from 10 m under the ground plane up to the world's ceiling, and no longer checks that a spawn
+    point is over the floor (the editor checks it).
+  - Physics: up to 4 faces slid along in one step; a body stops 8 raw units (0.12 mm) short of a
+    face not square to the axes, and what is left of its step points that much away from it; the
+    sweep along the axes, exact, whenever only boxes are near. At most 200 000 solids per map, a
+    hull of up to 64 corners and 64 faces.
+  - The server's index of the static world has cells of 4 m, its own. Brains choose wander points
+    over any solid but the endless walls (its box around it, for a hull).
+  - The browser: one mesh per look, a floor texture with a line every metre in world coordinates
+    (it was one tile per cell), and the floor under a Character is the highest floor top at or
+    below its feet, 5 cm of slack.

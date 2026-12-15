@@ -15,7 +15,7 @@ func jumpContent(t *testing.T, change func(*MoverSpec)) *Content {
 	t.Helper()
 	specs := builtinPrefabs()
 	change(specs[0].Mover)
-	c, err := NewContent(ContentSpec{Level: testLevel, Prefabs: specs})
+	c, err := NewContent(ContentSpec{Level: testLevel, Prefabs: specs, Spawns: testZ.spawns})
 	if err != nil {
 		t.Fatal(err)
 	}

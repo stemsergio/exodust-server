@@ -7,7 +7,8 @@ import (
 )
 
 // Map documents version 3 (2026-12-11, ../MAPS.md): levels, cliffs and wall
-// runs, played with today's boxes.
+// runs, played with today's boxes; since 2026-12-15 as the builder builds
+// them into solids (grid_test.go).
 //
 // The jumps below are timed by hand on the engine's own steps, with the die
 // off: walking east, a Character covers 1 092, 2 184, 3 276 and 4 368 raw in
@@ -17,26 +18,17 @@ import (
 // 20th. In each tick a body moves along X before Z, so it passes over an
 // edge in a tick whose previous tick left it high enough.
 
-// levelOn builds a level with levels and wall runs, or fails the test.
-func levelOn(t *testing.T, cfg LevelConfig) *Level {
-	t.Helper()
-	lv, err := NewLevel(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return lv
-}
-
-// contentOn is the built-in prefabs on lv, with the die off, one spawn point
-// at (xMM, 0) facing east, and nothing placed.
-func contentOn(t *testing.T, lv *Level, xMM int64) *Content {
+// contentOn is the built-in prefabs on grid g, with the die off, one spawn
+// point at (xMM, 0) on the floor there, facing east, and nothing placed.
+func contentOn(t *testing.T, g testGrid, xMM int64) *Content {
 	t.Helper()
 	specs := builtinPrefabs()
 	noDie(specs[0].Mover)
+	row, col := g.cellAt(xMM, 0)
 	c, err := NewContent(ContentSpec{
-		Level:   lv,
+		Level:   g.level,
 		Prefabs: specs,
-		Spawns:  []SpawnSpec{{XMM: xMM, YMM: 0, HeadingMilliDeg: 90_000}},
+		Spawns:  []SpawnSpec{{XMM: xMM, YMM: 0, ZMM: g.floorMM(row, col), HeadingMilliDeg: 90_000}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -61,12 +53,12 @@ func runEast(c *Content, s *State, walk int, jumps bool, after int) {
 }
 
 // One row of two 3 m cells, x = -3..3 m, the east one raised 0.75 m (level 3).
-func stepLevel(t *testing.T) *Level {
-	return levelOn(t, LevelConfig{Rows: []string{"##"}, CellMM: 3000, Levels: []string{"03"}})
+func stepLevel() testGrid {
+	return gridWith([]string{"##"}, 3000, []string{"03"}, nil)
 }
 
 func TestARaisedCellIsACliffFromBelow(t *testing.T) {
-	c := contentOn(t, stepLevel(t), -2500)
+	c := contentOn(t, stepLevel(), -2500)
 	s := joinedOn(c, 1)
 	runEast(c, s, 120, false, 0)
 	p := posOf(t, s, 1)
@@ -76,7 +68,7 @@ func TestARaisedCellIsACliffFromBelow(t *testing.T) {
 }
 
 func TestAJumpWithARunUpLandsOnARaisedCell(t *testing.T) {
-	c := contentOn(t, stepLevel(t), -2500)
+	c := contentOn(t, stepLevel(), -2500)
 	s := joinedOn(c, 1)
 	// 21 ticks of run-up leave the front 62 198 raw short of the cliff: in the
 	// air it crosses it on the 15th tick, 0.75 m up being the 7th to the 20th,
@@ -92,11 +84,7 @@ func TestAJumpWithARunUpLandsOnARaisedCell(t *testing.T) {
 }
 
 func TestOnARaisedCellACharacterStandsAtItsLevelAndFallsOffIt(t *testing.T) {
-	lv := stepLevel(t)
-	if h, ok := lv.GroundAt(physics.FromMM(1500), 0); !ok || h != physics.FromMM(750) {
-		t.Fatalf("the ground of the raised cell is %d (floor %v), want 0.75 m", h, ok)
-	}
-	c := contentOn(t, lv, 1500) // the spawn point on the raised cell
+	c := contentOn(t, stepLevel(), 1500) // the spawn point on the raised cell
 	s := joinedOn(c, 1)
 	if z := posOf(t, s, 1).Z; z != physics.FromMM(750) {
 		t.Fatalf("spawned on the raised cell at height %d, want its level, 0.75 m", z)
@@ -122,13 +110,13 @@ func TestOnARaisedCellACharacterStandsAtItsLevelAndFallsOffIt(t *testing.T) {
 
 // One row of three 3 m cells, x = -4.5..4.5 m, with a wall run along
 // x = -1.5 m, between the first two cells.
-func walledLevel(t *testing.T, wall WallSpec) *Level {
+func walledLevel(wall wallRun) testGrid {
 	wall.X1MM, wall.Y1MM, wall.X2MM, wall.Y2MM = -1500, 1500, -1500, -1500
-	return levelOn(t, LevelConfig{Rows: []string{"###"}, CellMM: 3000, Walls: []WallSpec{wall}})
+	return gridWith([]string{"###"}, 3000, nil, []wallRun{wall})
 }
 
 func TestAWallRunStopsWalking(t *testing.T) {
-	c := contentOn(t, walledLevel(t, WallSpec{HeightMM: 500}), -3500)
+	c := contentOn(t, walledLevel(wallRun{HeightMM: 500}), -3500)
 	s := joinedOn(c, 1)
 	runEast(c, s, 120, false, 0)
 	if x, want := posOf(t, s, 1).X, physics.FromMM(-1500-wallRunHalfMM)-characterBox.Max.X; x != want {
@@ -141,13 +129,13 @@ func TestALowWallIsJumpedAndAnEndlessOneIsNot(t *testing.T) {
 	// tick and the back leaves it on the 20th, all while 0.5 m up.
 	for _, tc := range []struct {
 		name   string
-		wall   WallSpec
+		wall   wallRun
 		passes bool
 	}{
-		{"a 0.5 m wall", WallSpec{HeightMM: 500}, true},
-		{"an endless wall", WallSpec{Endless: true}, false},
+		{"a 0.5 m wall", wallRun{HeightMM: 500}, true},
+		{"an endless wall", wallRun{Endless: true}, false},
 	} {
-		c := contentOn(t, walledLevel(t, tc.wall), -3500)
+		c := contentOn(t, walledLevel(tc.wall), -3500)
 		s := joinedOn(c, 1)
 		runEast(c, s, 16, true, 60)
 		if passed := posOf(t, s, 1).X > physics.FromMM(-1500); passed != tc.passes {
@@ -158,59 +146,16 @@ func TestALowWallIsJumpedAndAnEndlessOneIsNot(t *testing.T) {
 
 func TestAWallRunRisesAboveTheHigherFloorBesideIt(t *testing.T) {
 	// A 1 m wall between a cell at 0 and one at 2 m (level 8): it rises 1 m
-	// above the higher one, from the ground plane, 5 cm thick around x = 0.
-	lv := levelOn(t, LevelConfig{
-		Rows:   []string{"##"},
-		CellMM: 3000,
-		Levels: []string{"08"},
-		Walls:  []WallSpec{{X1MM: 0, Y1MM: 1500, X2MM: 0, Y2MM: -1500, HeightMM: 1000}},
-	})
-	want := physics.BoxMM(-wallRunHalfMM, wallRunHalfMM, -1500-wallRunHalfMM, 1500+wallRunHalfMM, 0, 3000)
+	// above the higher one, from just under the ground plane, 5 cm thick
+	// around x = 0.
+	g := gridWith([]string{"##"}, 3000, []string{"08"}, []wallRun{{X1MM: 0, Y1MM: 1500, X2MM: 0, Y2MM: -1500, HeightMM: 1000}})
+	want := physics.BoxMM(-wallRunHalfMM, wallRunHalfMM, -1500-wallRunHalfMM, 1500+wallRunHalfMM, slabBottomMM, 3000)
 	found := false
-	for _, b := range lv.SolidsNear(physics.BoxMM(-100, 100, -100, 100, 0, 100), nil) {
-		found = found || b == want
+	for _, s := range staticOf(g.level).SolidsNear(physics.BoxMM(-100, 100, -100, 100, 0, 100), nil) {
+		found = found || s.Bounds == want
 	}
 	if !found {
 		t.Fatalf("SolidsNear doesn't hand over the wall run as %+v", want)
-	}
-}
-
-func TestNewLevelChecksLevelsAndWalls(t *testing.T) {
-	ok := LevelConfig{Rows: []string{"##"}, CellMM: 3000}
-	cases := map[string]func(*LevelConfig){
-		"a level that isn't one": func(c *LevelConfig) { c.Levels = []string{"0!"} },
-		"too few levels rows":    func(c *LevelConfig) { c.Levels = []string{"00", "00"} },
-		"a levels row too short": func(c *LevelConfig) { c.Levels = []string{"0"} },
-		"a half cell":            func(c *LevelConfig) { c.Rows = []string{"#9"} },
-		"a ramp":                 func(c *LevelConfig) { c.Rows = []string{"#6"} },
-		"a wall's end off a corner": func(c *LevelConfig) {
-			c.Walls = []WallSpec{{X1MM: 1, Y1MM: 1500, X2MM: 3000, Y2MM: 1500, HeightMM: 500}}
-		},
-		"a wall outside the map": func(c *LevelConfig) {
-			c.Walls = []WallSpec{{X1MM: 3000, Y1MM: 1500, X2MM: 6000, Y2MM: 1500, HeightMM: 500}}
-		},
-		"a diagonal wall": func(c *LevelConfig) {
-			c.Walls = []WallSpec{{X1MM: -3000, Y1MM: 1500, X2MM: 0, Y2MM: -1500, HeightMM: 500}}
-		},
-		"a wall of no length": func(c *LevelConfig) { c.Walls = []WallSpec{{X1MM: 0, Y1MM: 1500, X2MM: 0, Y2MM: 1500, HeightMM: 500}} },
-		"a wall too low":      func(c *LevelConfig) { c.Walls = []WallSpec{{X1MM: 0, Y1MM: 1500, X2MM: 0, Y2MM: -1500, HeightMM: 49}} },
-		"a wall too high": func(c *LevelConfig) {
-			c.Walls = []WallSpec{{X1MM: 0, Y1MM: 1500, X2MM: 0, Y2MM: -1500, HeightMM: 100_001}}
-		},
-	}
-	for name, change := range cases {
-		cfg := ok
-		change(&cfg)
-		if _, err := NewLevel(cfg); err == nil {
-			t.Errorf("%s: got a level, want an error", name)
-		}
-	}
-	// The highest level, and walls on the map's own edges, are fine.
-	cfg := ok
-	cfg.Levels = []string{"0Z"}
-	cfg.Walls = []WallSpec{{X1MM: -3000, Y1MM: 1500, X2MM: 3000, Y2MM: 1500, Endless: true}}
-	if _, err := NewLevel(cfg); err != nil {
-		t.Fatalf("a level at 'Z' and a wall along the north edge were refused: %v", err)
 	}
 }
 

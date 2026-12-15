@@ -56,16 +56,14 @@ type Config struct {
 }
 
 // StaticWorld is the part of the world that never moves, as physics sees it:
-// the map's walls and its ground. The game provides it (sim's Level).
+// the map's solids, its floors and walls alike (solid.go). The game provides
+// it (sim's static world). Until 2026-12-15 it also gave the ground's height
+// under each point; floors are solids now, like everything else.
 type StaticWorld interface {
-	// SolidsNear appends to into the solid boxes that could touch area and
-	// returns the result. It may add boxes that don't touch area, but it must
-	// never leave out one that does: that box would become a hole.
-	SolidsNear(area Box, into []Box) []Box
-
-	// GroundAt returns the height of the ground under the point (x, y), and
-	// false where there is none: a hole, or outside the map.
-	GroundAt(x, y Fixed) (Fixed, bool)
+	// SolidsNear appends to into the solids that could touch area and
+	// returns the result. It may add solids that don't touch area, but it
+	// must never leave out one that does: that solid would become a hole.
+	SolidsNear(area Box, into []Solid) []Solid
 }
 
 // NoBody is Contact.B when body A hit the static world.

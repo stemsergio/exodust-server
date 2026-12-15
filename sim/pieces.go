@@ -2,6 +2,7 @@ package sim
 
 import (
 	"fmt"
+	"slices"
 
 	"exodust/server/physics"
 )
@@ -17,8 +18,8 @@ import (
 //
 // Unlike an entity, a piece costs nothing while the game runs: no slot, no
 // component rows, no work per tick, no bytes in snapshots. NewContent bakes
-// its boxes into the static world, next to the level's walls, and clients get
-// the list of pieces once, in the welcome, to draw them. Source does the same
+// its boxes into the static world, next to the level's solids, and clients
+// get the list of pieces once, in the welcome, to draw them. Source does the same
 // with its static props. Anything that must ever change (a door, a chest) is
 // an entity.
 //
@@ -38,9 +39,15 @@ const (
 	// doorway needs a handful; exodustWeb's PrefabRules.MaxBoxes is the same.
 	maxPieceBoxes = 64
 
-	// maxPieceCells caps the static world's index: how many times, over all
-	// the pieces' boxes, a box covers a cell. 4 million int32 are 16 MB.
-	maxPieceCells = 4_000_000
+	// maxIndexEntries caps the static world's index: how many times, over
+	// all its solids, a solid covers one of the index's cells. 4 million
+	// int32 are 16 MB.
+	maxIndexEntries = 4_000_000
+
+	// indexCellMM is the side of the static world's index cells: 4 m.
+	// Nothing to do with the cells the map editor draws on: any size would
+	// work, and 4 m keeps both the cells and the lists in them short.
+	indexCellMM = 4_000
 
 	quarterMilliDeg = fullTurnMilliDeg / 4 // a piece's heading is a multiple of this: 90°
 )
@@ -56,14 +63,14 @@ type Piece struct {
 }
 
 // addPieces checks the pieces, keeps them for the clients, and builds the
-// static world from the level and the boxes of the solid ones. ids finds a
-// prefab by its name. A map without pieces still gets its static world: the
-// level alone.
+// static world from the level's solids and the boxes of the solid pieces. ids
+// finds a prefab by its name. A map without pieces still gets its static
+// world: the level alone.
 func (c *Content) addPieces(pieces []PieceSpec, ids map[string]PrefabID) error {
 	if len(pieces) > MaxPieces {
 		return fmt.Errorf("%d pieces; at most %d", len(pieces), MaxPieces)
 	}
-	var boxes []physics.Box
+	solids := slices.Clone(c.Level.solids)
 	c.Pieces = make([]Piece, 0, len(pieces))
 	for i, ps := range pieces {
 		id, ok := ids[ps.Prefab]
@@ -96,13 +103,13 @@ func (c *Content) addPieces(pieces []PieceSpec, ids map[string]PrefabID) error {
 		if solid {
 			for _, b := range p.PieceBoxes {
 				// Prefabs are made facing south (spec.go): turn, then place.
-				boxes = append(boxes, facing(physics.BoxOf(b), heading).Box.Offset(pos))
+				solids = append(solids, physics.BoxSolid(facing(physics.BoxOf(b), heading).Box.Offset(pos)))
 			}
 		}
 		c.Pieces = append(c.Pieces, Piece{Prefab: id, Pos: pos, Heading: heading, Visible: visible && p.Visual != nil})
 	}
 
-	static, err := newStaticWorld(c.Level, boxes)
+	static, err := newStaticWorld(c.Level.bounds, solids)
 	if err != nil {
 		return err
 	}
@@ -110,48 +117,58 @@ func (c *Content) addPieces(pieces []PieceSpec, ids map[string]PrefabID) error {
 	return nil
 }
 
-// staticWorld is everything that never moves, as physics sees it: the level's
-// walls and floor, and the boxes of the solid pieces. NewContent builds it
-// once; ticks only read it, so every instance that plays one Content shares
-// it, from as many goroutines as there are instances.
+// staticWorld is everything that never moves, as physics sees it: the
+// level's solids that collide, and the boxes of the solid pieces. NewContent
+// builds it once; ticks only read it, so every instance that plays one
+// Content shares it, from as many goroutines as there are instances.
+//
+// Its index is a grid of cells over the map's bounds, each listing the
+// solids that cover it, so that finding the solids near a body means looking
+// at the few cells under it, whether the map is 15 m or 1 km across. This kind
+// of shortcut is called a "broadphase": a cheap first pass that throws away
+// what can't possibly collide, before the exact test.
 type staticWorld struct {
-	level *Level
-	boxes []physics.Box // the pieces' boxes, turned and placed in the world
-	first []cellAt      // for each box, the first cell it covers: its north-west corner
-	cells [][]int32     // for each cell of the level, the boxes that cover it, by index into boxes
+	solids []physics.Solid
+	first  []cellAt  // for each solid, the first cell it covers: its north-west one
+	cells  [][]int32 // for each cell, the solids that cover it, by index into solids
+
+	west, north  physics.Fixed // the index's north-west corner: the map's
+	width, depth int           // cells west to east, and north to south
 }
 
-// cellAt names one cell of the level.
+// cellAt names one cell of the index.
 type cellAt struct{ col, row int32 }
 
 // The static world is the one physics.Step moves bodies against.
 var _ physics.StaticWorld = (*staticWorld)(nil)
 
-// newStaticWorld indexes boxes by the level's cells: each box goes into
-// every cell it covers (anything beyond an edge of the grid counts as the
-// cell on that edge), so finding the boxes near a body means looking at a few
-// cells, as for the walls. Too many cells over all the boxes gives an error.
-func newStaticWorld(lv *Level, boxes []physics.Box) (*staticWorld, error) {
-	w := &staticWorld{level: lv, boxes: boxes}
-	if len(boxes) == 0 {
-		return w, nil
+// newStaticWorld indexes solids over the map's bounds b: each goes into every
+// cell its Bounds cover (anything beyond an edge of the bounds counts as the
+// cell on that edge). Too many cells over all the solids gives an error.
+func newStaticWorld(b Bounds, solids []physics.Solid) (*staticWorld, error) {
+	w := &staticWorld{
+		solids: solids,
+		first:  make([]cellAt, len(solids)),
+		west:   physics.FromMM(b.WestMM),
+		north:  physics.FromMM(b.NorthMM),
+		width:  int((b.EastMM - b.WestMM + indexCellMM - 1) / indexCellMM),
+		depth:  int((b.NorthMM - b.SouthMM + indexCellMM - 1) / indexCellMM),
 	}
-	w.first = make([]cellAt, len(boxes))
 	total := 0
-	for i, b := range boxes {
-		col0, col1, row0, row1 := lv.cellRange(b, 0)
+	for i := range solids {
+		col0, col1, row0, row1 := w.cellRange(solids[i].Bounds)
 		w.first[i] = cellAt{col: int32(col0), row: int32(row0)}
 		total += (col1 - col0 + 1) * (row1 - row0 + 1)
-		if total > maxPieceCells {
-			return nil, fmt.Errorf("the pieces' boxes cover too much of the map: more than %d cells counted box by box", maxPieceCells)
+		if total > maxIndexEntries {
+			return nil, fmt.Errorf("the solids cover too much of the map: more than %d cells of %d m, counted solid by solid", maxIndexEntries, indexCellMM/1000)
 		}
 	}
-	w.cells = make([][]int32, lv.width*lv.depth)
-	for i, b := range boxes {
-		col0, col1, row0, row1 := lv.cellRange(b, 0)
+	w.cells = make([][]int32, w.width*w.depth)
+	for i := range solids {
+		col0, col1, row0, row1 := w.cellRange(solids[i].Bounds)
 		for row := row0; row <= row1; row++ {
 			for col := col0; col <= col1; col++ {
-				k := row*lv.width + col
+				k := row*w.width + col
 				w.cells[k] = append(w.cells[k], int32(i))
 			}
 		}
@@ -159,23 +176,18 @@ func newStaticWorld(lv *Level, boxes []physics.Box) (*staticWorld, error) {
 	return w, nil
 }
 
-// SolidsNear appends to into the walls and the pieces' boxes that could touch
-// area, and returns the result: the physics.StaticWorld contract. A box that
-// covers several of the cells under area is handed over once, from the first
-// of those cells (the north-west one): the same box twice would only cost
-// time.
-func (w *staticWorld) SolidsNear(area physics.Box, into []physics.Box) []physics.Box {
-	into = w.level.SolidsNear(area, into)
-	if len(w.boxes) == 0 {
-		return into
-	}
-	col0, col1, row0, row1 := w.level.cellRange(area, 0)
+// SolidsNear appends to into the solids that could touch area, and returns
+// the result: the physics.StaticWorld contract. A solid that covers several
+// of the cells under area is handed over once, from the first of those cells
+// (the north-west one): the same solid twice would only cost time.
+func (w *staticWorld) SolidsNear(area physics.Box, into []physics.Solid) []physics.Solid {
+	col0, col1, row0, row1 := w.cellRange(area)
 	for row := row0; row <= row1; row++ {
 		for col := col0; col <= col1; col++ {
-			for _, i := range w.cells[row*w.level.width+col] {
+			for _, i := range w.cells[row*w.width+col] {
 				f := w.first[i]
 				if col == max(int(f.col), col0) && row == max(int(f.row), row0) {
-					into = append(into, w.boxes[i])
+					into = append(into, w.solids[i])
 				}
 			}
 		}
@@ -183,10 +195,53 @@ func (w *staticWorld) SolidsNear(area physics.Box, into []physics.Box) []physics
 	return into
 }
 
-// GroundAt is the level's floor: pieces hold bodies up through SolidsNear,
-// like any box, not as ground.
-func (w *staticWorld) GroundAt(x, y physics.Fixed) (physics.Fixed, bool) {
-	return w.level.GroundAt(x, y)
+// cellRange returns the cells under area: columns col0 to col1 and rows row0
+// to row1, both ends included. Anything beyond an edge of the index counts as
+// the cell on that edge. A box that ends exactly on a line between two cells
+// is in both, so a body touching a solid always finds it.
+func (w *staticWorld) cellRange(area physics.Box) (col0, col1, row0, row1 int) {
+	// Columns count from the west edge eastwards (+X); rows from the north
+	// edge southwards (-Y), so the north side of the area gives the first row.
+	col0 = cellIndex(area.Min.X-w.west, w.width)
+	col1 = cellIndex(area.Max.X-w.west, w.width)
+	row0 = cellIndex(w.north-area.Max.Y, w.depth)
+	row1 = cellIndex(w.north-area.Min.Y, w.depth)
+	return col0, col1, row0, row1
+}
+
+// cellIndex returns which cell a distance d, measured from the index's edge,
+// falls in, clamped to 0..count-1: anything before the index counts as the
+// first cell, anything past it as the last.
+func cellIndex(d physics.Fixed, count int) int {
+	if d <= 0 {
+		return 0
+	}
+	// From raw units to cells: d/One is metres, x1000 is mm, /indexCellMM is
+	// cells. Multiplying before dividing keeps it exact; d is positive here,
+	// so rounding toward zero is rounding down.
+	return min(int(int64(d)*1000/(int64(physics.One)*indexCellMM)), count-1)
+}
+
+// Over reports whether something a body could stand on is under the point
+// (x, y), in mm: the box around one of the static world's solids, other than
+// a wall with no end (it reaches above the world's ceiling). Brains use it to
+// choose where to walk (cmd/server/brains.go), from their own goroutines:
+// it only reads. Beside a solid that is not a box it may say yes a little
+// too soon.
+func (c *Content) Over(xMM, yMM int64) bool {
+	if !withinMap(xMM) || !withinMap(yMM) {
+		return false
+	}
+	x, y := physics.FromMM(xMM), physics.FromMM(yMM)
+	ceiling := physics.FromMM(edgeCeilMM)
+	at := physics.Box{Min: physics.Vec3{X: x, Y: y}, Max: physics.Vec3{X: x, Y: y}}
+	for _, s := range c.static.SolidsNear(at, nil) {
+		b := s.Bounds
+		if b.Min.X <= x && x <= b.Max.X && b.Min.Y <= y && y <= b.Max.Y && b.Max.Z < ceiling {
+			return true
+		}
+	}
+	return false
 }
 
 // canBePiece reports whether a prefab of this design may be placed as a

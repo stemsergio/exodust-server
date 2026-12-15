@@ -89,13 +89,13 @@ type placedBrain struct {
 // It keeps only those whose entity can walk (a Body, a Control and a Mover):
 // on anything else a brain's inputs would change nothing, and saving a prefab
 // must never break a map, so such a brain is not an error.
-func brainsOf(doc mapDocument, c *sim.Content) ([]placedBrain, error) {
+func brainsOf(doc builtMap, c *sim.Content) ([]placedBrain, error) {
 	var brains []placedBrain
 	for i, e := range doc.Entities {
 		if e.Brain == nil {
 			continue
 		}
-		spec, err := e.Brain.spec(c.Level)
+		spec, err := e.Brain.spec(c)
 		if err != nil {
 			return nil, fmt.Errorf("entity %d: brain: %w", i+1, err)
 		}
@@ -112,8 +112,8 @@ func brainsOf(doc mapDocument, c *sim.Content) ([]placedBrain, error) {
 	return brains, nil
 }
 
-// spec checks a brain's document, on level lv.
-func (b brainDoc) spec(lv *sim.Level) (brainSpec, error) {
+// spec checks a brain's document, on the map's content c.
+func (b brainDoc) spec(c *sim.Content) (brainSpec, error) {
 	var r reader
 	var spec brainSpec
 	waitMilli := r.milli(b.Wait, "brain", "wait", optional)
@@ -136,7 +136,7 @@ func (b brainDoc) spec(lv *sim.Level) (brainSpec, error) {
 			if r.err != nil {
 				break
 			}
-			if !overFloorMM(lv, x, y) {
+			if !c.Over(x, y) {
 				return brainSpec{}, fmt.Errorf("route point %d, at (%d, %d) mm, is not over the floor", j+1, x, y)
 			}
 			spec.route = append(spec.route, point{float64(x) / 1000, float64(y) / 1000})
@@ -155,16 +155,6 @@ func (b brainDoc) spec(lv *sim.Level) (brainSpec, error) {
 	return spec, nil
 }
 
-// overFloorMM reports whether the point (x, y), in mm, is over a floor cell
-// of lv. The range is checked before converting, so no number overflows.
-func overFloorMM(lv *sim.Level, x, y int64) bool {
-	if x < -sim.MaxSideMM || x > sim.MaxSideMM || y < -sim.MaxSideMM || y > sim.MaxSideMM {
-		return false
-	}
-	_, ground := lv.GroundAt(physics.FromMM(x), physics.FromMM(y))
-	return ground
-}
-
 // ----------------------------------------------------------------- the brains at work
 
 // brain is one placed brain at work. Only the host's goroutine touches it,
@@ -172,7 +162,7 @@ func overFloorMM(lv *sim.Level, x, y int64) bool {
 type brain struct {
 	placedBrain
 	entity sim.EntityID
-	level  *sim.Level // read only: a level never changes while it is played
+	world  *sim.Content // read only: a map never changes while it is played
 	rng    *rand.Rand
 
 	// What it asks for now, keys << 32 | yaw: written by the host, read by
@@ -236,7 +226,8 @@ func (b *brain) pick() point {
 		angle := b.rng.Float64() * 2 * math.Pi
 		r := b.spec.radius * math.Sqrt(b.rng.Float64())
 		p := point{b.home.x + r*math.Sin(angle), b.home.y + r*math.Cos(angle)}
-		if overFloorMM(b.level, int64(math.Round(p.x*1000)), int64(math.Round(p.y*1000))) {
+		// Rounded to whole mm, and kept far inside an int64 for any float.
+		if x, y := math.Round(p.x*1000), math.Round(p.y*1000); math.Abs(x) <= sim.MaxSideMM && math.Abs(y) <= sim.MaxSideMM && b.world.Over(int64(x), int64(y)) {
 			return p
 		}
 	}
@@ -302,7 +293,7 @@ func newBrainHost(m playedMap, done <-chan struct{}) *brainHost {
 		h.brains = append(h.brains, &brain{
 			placedBrain: pb,
 			entity:      sim.PlacedEntity(pb.placement),
-			level:       m.content.Level,
+			world:       m.content,
 			rng:         rand.New(rand.NewPCG(uint64(m.id)<<32|uint64(uint32(m.revision)), uint64(pb.placement))),
 			step:        1,
 		})

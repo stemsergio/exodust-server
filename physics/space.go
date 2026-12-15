@@ -1,5 +1,7 @@
 package physics
 
+import "slices"
+
 // Space holds the work space Step needs, so that stepping allocates nothing
 // once its slices have grown. The game keeps one per world; its zero value is
 // ready to use. It keeps nothing between steps that matters: the bodies are
@@ -8,7 +10,8 @@ type Space struct {
 	entries  []cellEntry // broadphase: the cells each body covers
 	pairs    []pair      // pairs that may collide
 	contacts []Contact   // what Step returns
-	solids   []Box       // the static world near one body
+	solids   []Solid     // the static world near one body
+	hits     []Dir3      // the faces one body's move touched (slideHull)
 	before   []Vec3      // positions before the move
 	shift    []Vec3      // position corrections
 }
@@ -22,8 +25,8 @@ type Space struct {
 //  3. The solver: impulses so that touching bodies stop moving into each
 //     other, split by mass, with friction and bounce.
 //  4. The move: kinematic bodies go where their velocity says; dynamic ones
-//     are swept against the static world, axis by axis, and lose the speed a
-//     wall or the ground took.
+//     are swept against the static world (sweep.go), and lose the speed a
+//     wall or a floor took.
 //  5. Overlaps left between bodies are pushed apart, also swept against the
 //     static world.
 //
@@ -33,9 +36,9 @@ type Space struct {
 //
 // Against the static world a body collides as its Bounds, so a capsule is
 // square there. That keeps the sweep exact, so that no speed tunnels through
-// a wall, and lets bodies slide across the joints between walls without
-// catching (Claude's option A, chosen by Sergio on 2026-12-04). Between
-// bodies, capsules are round.
+// a wall, and lets bodies slide across the joints between walls and floors
+// without catching (Claude's option A, chosen by Sergio on 2026-12-04).
+// Between bodies, capsules are round.
 func (sp *Space) Step(bodies []Body, world StaticWorld, cfg Config, filter PairFilter) []Contact {
 	sp.contacts = sp.contacts[:0]
 	for i := range bodies {
@@ -89,29 +92,48 @@ func (sp *Space) move(i int, b *Body, world StaticWorld) {
 		return
 	}
 	bounds := b.Shape.Bounds()
-	solids := world.SolidsNear(sweptArea(bounds.Offset(b.Pos), b.Vel), sp.solids[:0])
-	pos, hit := slide(b.Pos, bounds, b.Vel, solids, world)
-	sp.solids = solids[:0]
+	solids := world.SolidsNear(reachArea(bounds.Offset(b.Pos), b.Vel), sp.solids[:0])
+	sp.solids = solids[:0] // kept for the next body; nothing else uses it before this one is done
 
-	// An axis cut short lost its speed to a wall or the ground: report the
-	// hit, and stop along that axis.
-	if hit[0] {
-		sp.hitWorld(i, b, Dir3{X: -unitSign(b.Vel.X)}, b.Vel.X)
-		b.Vel.X = 0
+	if allBoxes(solids) {
+		pos, hit := slide(b.Pos, bounds, b.Vel, solids)
+		// An axis cut short lost its speed to a wall or a floor: report the
+		// hit, and stop along that axis.
+		if hit[0] {
+			sp.hitWorld(i, b, Dir3{X: -unitSign(b.Vel.X)}, b.Vel.X)
+			b.Vel.X = 0
+		}
+		if hit[1] {
+			sp.hitWorld(i, b, Dir3{Y: -unitSign(b.Vel.Y)}, b.Vel.Y)
+			b.Vel.Y = 0
+		}
+		if hit[2] {
+			sp.hitWorld(i, b, Dir3{Z: -unitSign(b.Vel.Z)}, b.Vel.Z)
+			b.Vel.Z = 0
+		}
+		b.Pos = pos
+		return
 	}
-	if hit[1] {
-		sp.hitWorld(i, b, Dir3{Y: -unitSign(b.Vel.Y)}, b.Vel.Y)
-		b.Vel.Y = 0
+
+	// A solid that is not a box is near: the sweep along the step. Each face
+	// it touched takes the part of the speed that went into it, and that is
+	// the hit.
+	pos, hits := slideHull(b.Pos, bounds, b.Vel, solids, sp.hits[:0])
+	for k, n := range hits {
+		if slices.Contains(hits[:k], n) {
+			continue // the same face twice: its speed is gone already
+		}
+		if into := n.Dot(b.Vel); into < 0 {
+			sp.hitWorld(i, b, n, into)
+			b.Vel = clip(b.Vel, n, into, 0)
+		}
 	}
-	if hit[2] {
-		sp.hitWorld(i, b, Dir3{Z: -unitSign(b.Vel.Z)}, b.Vel.Z)
-		b.Vel.Z = 0
-	}
+	sp.hits = hits[:0]
 	b.Pos = pos
 }
 
 // hitWorld reports body i hitting the static world at speed (along the
-// normal's axis): the impulse the world took is its mass times that speed.
+// normal): the impulse the world took is its mass times that speed.
 func (sp *Space) hitWorld(i int, b *Body, n Dir3, speed Fixed) {
 	var j Fixed
 	if b.InvMass > 0 {
@@ -172,8 +194,14 @@ func (sp *Space) separate(bodies []Body, world StaticWorld, cfg Config) {
 			continue
 		}
 		bounds := b.Shape.Bounds()
-		solids := world.SolidsNear(sweptArea(bounds.Offset(b.Pos), s), sp.solids[:0])
-		b.Pos, _ = slide(b.Pos, bounds, s, solids, world)
+		solids := world.SolidsNear(reachArea(bounds.Offset(b.Pos), s), sp.solids[:0])
+		if allBoxes(solids) {
+			b.Pos, _ = slide(b.Pos, bounds, s, solids)
+		} else {
+			var hits []Dir3
+			b.Pos, hits = slideHull(b.Pos, bounds, s, solids, sp.hits[:0])
+			sp.hits = hits[:0]
+		}
 		sp.solids = solids[:0]
 	}
 }

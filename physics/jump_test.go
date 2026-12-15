@@ -52,8 +52,7 @@ func TestNoJumpWithoutHeightOrGravity(t *testing.T) {
 	}
 }
 
-// emptyWorld is a static world with nothing in it: no walls, no ground.
+// emptyWorld is a static world with nothing in it: no walls, no floor.
 type emptyWorld struct{}
 
-func (emptyWorld) SolidsNear(_ Box, into []Box) []Box { return into }
-func (emptyWorld) GroundAt(_, _ Fixed) (Fixed, bool)  { return 0, false }
+func (emptyWorld) SolidsNear(_ Box, into []Solid) []Solid { return into }

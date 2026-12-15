@@ -86,7 +86,7 @@ func TestABrainCannotDriveAPlayersCharacter(t *testing.T) {
 func TestABrainCannotDriveWhatHasNoControl(t *testing.T) {
 	s := NewState(testContent) // only the garden chair, placement 0
 	Tick(testContent, s, []Input{{Kind: Hold, Entity: PlacedEntity(0), Keys: KeyRight}})
-	if v, _ := s.View(PlacedEntity(0)); v.Pos != testLevel.centres[len(testLevel.centres)-1] {
+	if v, _ := s.View(PlacedEntity(0)); v.Pos != testZ.centres[len(testZ.centres)-1] {
 		t.Fatalf("the chair moved to %v", v.Pos)
 	}
 	if len(s.controls.rows) != 0 {

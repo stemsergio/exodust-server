@@ -9,13 +9,14 @@ import (
 	"exodust/server/physics"
 )
 
-// testLevel is the Tetris Z with 3 m cells: the grid spans x = -4.5..4.5 m
-// (west to east) and y = -3..3 m (south to north); world.go draws the same Z
-// with 5 m cells. The expected numbers in the tests below come from it.
-// Axes: X east, Y north (../COORDINATES.md).
+// testZ is the Tetris Z with 3 m cells, built (grid_test.go): it spans x =
+// -4.5..4.5 m (west to east) and y = -3..3 m (south to north); world.go
+// builds the same Z with 5 m cells. The expected numbers in the tests below
+// come from it. Axes: X east, Y north (../COORDINATES.md).
 var (
-	testLevel   = mustLevel([]string{"##.", ".##"}, 3000)
-	testContent = builtinContent(testLevel)
+	testZ       = gridOf([]string{"##.", ".##"}, 3000)
+	testLevel   = testZ.level
+	testContent = builtinContent(testLevel, testZ.spawns)
 
 	// characterShape is the Character's capsule; characterBox, the square
 	// footprint the walls stop it by (its Bounds), measured from its origin.
@@ -26,24 +27,6 @@ var (
 	// because sim counts ticks. 131 072 / 30 = 4 369 raw (0.0667 m) per tick.
 	walkSpeed = PerTick(physics.FromMM(2000))
 )
-
-func mustLevel(rows []string, cellMM int64) *Level {
-	lv, err := NewLevel(LevelConfig{Rows: rows, CellMM: cellMM})
-	if err != nil {
-		panic(err)
-	}
-	return lv
-}
-
-// allWalls returns every solid of lv, from every cell: on a level with no
-// raised cells and no wall runs, its walls.
-func allWalls(lv *Level) []physics.Box {
-	var all []physics.Box
-	for _, cellSolids := range lv.solids {
-		all = append(all, cellSolids...)
-	}
-	return all
-}
 
 // joinedOn returns a new world on content c where player p has just joined.
 func joinedOn(c *Content, p PlayerID) *State {
@@ -154,7 +137,7 @@ func TestCloneSharesNothing(t *testing.T) {
 
 func TestTheWorldStartsWithTheChair(t *testing.T) {
 	views := NewState(testContent).AppendVisible(nil)
-	want := testLevel.centres[len(testLevel.centres)-1] // the centre of cell 1,2: (+3, -1.5) m
+	want := testZ.centres[len(testZ.centres)-1] // the centre of cell 1,2: (+3, -1.5) m
 	if len(views) != 1 || views[0].Prefab != gardenChairPrefab || views[0].Pos != want || views[0].Player != 0 {
 		t.Fatalf("got %+v, want only the garden chair at %v", views, want)
 	}
@@ -191,7 +174,7 @@ func TestJoinTwiceKeepsOneCharacter(t *testing.T) {
 func TestEveryColliderHasTheWorldLayer(t *testing.T) {
 	// A prefab whose mask forgets the walls still gets them: nothing walks
 	// through walls by mistake.
-	c := builtinContent(testLevel)
+	c := builtinContent(testLevel, testZ.spawns)
 	c.Prefabs[characterPrefab-1].Collider = &Collider{Shape: characterShape, Layer: LayerCharacter, Active: true}
 	s := joinedOn(c, 1)
 	for _, col := range s.colliders.rows {
@@ -288,7 +271,7 @@ func TestCharacterIsRemovedWhenTheWindowEnds(t *testing.T) {
 		t.Fatalf("after %d ticks disconnected: player there %v, %d entities; want gone, 1", ReconnectTicks, s.HasPlayer(1), s.Entities())
 	}
 	Tick(testContent, s, []Input{{Kind: Join, Player: 1}}) // too late: a new Character at the spawn
-	if got, want := posOf(t, s, 1), testLevel.centres[0]; got != want {
+	if got, want := posOf(t, s, 1), testZ.centres[0]; got != want {
 		t.Fatalf("late rejoin at %v, want the spawn %v", got, want)
 	}
 }
@@ -470,7 +453,8 @@ func TestCharactersBlockEachOther(t *testing.T) {
 func TestTheChairBlocksCharacters(t *testing.T) {
 	// One row of three 3 m cells: the Character spawns in the west one, the
 	// chair stands in the east one, and the Character walks east into it.
-	c := builtinContent(mustLevel([]string{"###"}, 3000))
+	g := gridOf([]string{"###"}, 3000)
+	c := builtinContent(g.level, g.spawns)
 	chair := c.Prefab(gardenChairPrefab).Collider.Shape.Bounds().Offset(c.Placed[0].Pos)
 	s := joinedOn(c, 1)
 	Tick(c, s, []Input{{Kind: Hold, Player: 1, Keys: KeyRight}})
@@ -490,7 +474,7 @@ func TestTheWorldEdgeBringsCharactersBack(t *testing.T) {
 	tr := component(s, &s.transforms, transformKind, id)
 	tr.Pos = physics.Vec3{X: physics.FromInt(100)} // far outside the map
 	Tick(testContent, s, nil)
-	want := testLevel.centres[int(id.slot())%len(testLevel.centres)]
+	want := testZ.centres[int(id.slot())%len(testZ.centres)]
 	if got := posOf(t, s, 1); got != want {
 		t.Fatalf("a Character outside the map is at %v, want back at the spawn %v", got, want)
 	}
@@ -514,8 +498,12 @@ func TestTheWorldEdgeRemovesWhatNobodyDrives(t *testing.T) {
 func TestTheZHasTenWalls(t *testing.T) {
 	// Cell 0,0: north, south, west. Cell 0,1: north, east. Cell 1,1: south,
 	// west. Cell 1,2: north, south, east. Every other side faces floor.
-	if got := len(allWalls(testLevel)); got != 10 {
+	if got := len(testZ.walls); got != 10 {
 		t.Fatalf("got %d walls, want 10", got)
+	}
+	// The level keeps them all, and the four floors, and draws the floors.
+	if got, drawn := len(testLevel.solids), len(testLevel.Drawn()); got != 14 || drawn != 4 {
+		t.Fatalf("the level has %d solids that collide and draws %d, want 14 and 4", got, drawn)
 	}
 }
 
@@ -578,50 +566,51 @@ func TestFastStepInTheZStopsAtTheStep(t *testing.T) {
 	// then check" version would jump it.
 	bodies := []physics.Body{{
 		Kind:    physics.Dynamic,
-		Pos:     testLevel.centres[0],
+		Pos:     testZ.centres[0],
 		Vel:     physics.Vec3{Y: physics.FromMM(-10000)},
 		Shape:   characterShape,
 		InvMass: physics.One,
 		Solid:   true,
 	}}
 	var space physics.Space
-	space.Step(bodies, testLevel, physicsConfig, nil)
+	space.Step(bodies, testContent.static, physicsConfig, nil)
 	if want := physics.FromMM(0) - characterBox.Min.Y; bodies[0].Pos.Y != want {
 		t.Fatalf("ended at y = %d, want %d against the step", bodies[0].Pos.Y, want)
 	}
 }
 
-func TestTheFloorIsWhereTheCellsAre(t *testing.T) {
+func TestOverIsWhereTheFloorIs(t *testing.T) {
 	cases := []struct {
-		name   string
-		x, y   int64 // mm
-		ground bool
+		name string
+		x, y int64 // mm
+		over bool
 	}{
 		{"cell 0,0", -3000, 1500, true},
 		{"cell 1,0, empty", -3000, -1500, false},
 		{"cell 1,2", 3000, -1500, true},
-		{"west of the grid", -5000, 1500, false},
-		{"north of the grid", -3000, 3500, false},
+		{"west of the map", -5000, 1500, false},
+		{"north of the map", -3000, 3500, false},
+		{"in the north wall, which has no end", -3000, 3025, false},
 	}
 	for _, tc := range cases {
-		h, ok := testLevel.GroundAt(physics.FromMM(tc.x), physics.FromMM(tc.y))
-		if ok != tc.ground || h != 0 {
-			t.Errorf("%s: ground %v at %d, want %v at 0", tc.name, ok, h, tc.ground)
+		if got := testContent.Over(tc.x, tc.y); got != tc.over {
+			t.Errorf("%s: over something %v, want %v", tc.name, got, tc.over)
 		}
 	}
 }
 
-// SolidsNear may hand over walls that don't touch the area (taking whole
-// cells is cheap), but it must never leave out one that does: that wall would
-// become a hole. Checked against every wall, for many random areas.
-func TestSolidsNearNeverMissesAWall(t *testing.T) {
+// SolidsNear may hand over solids that don't touch the area (taking whole
+// cells is cheap), but it must never leave out one that does: that solid
+// would become a hole. Checked against every solid, for many random areas.
+func TestSolidsNearNeverMissesASolid(t *testing.T) {
 	lv := mustLevel([]string{
 		"#.##.#",
 		"##..##",
 		".####.",
 		"#.#..#",
 	}, 5000) // 30 x 20 m: x = -15..15 m, y = -10..10 m
-	all := allWalls(lv)
+	w := staticOf(lv)
+	all := lv.solids
 	seed := uint32(7)
 	random := func(n int64) int64 { // 0..n-1, the same sequence every run
 		seed = seed*1664525 + 1013904223
@@ -635,10 +624,10 @@ func TestSolidsNearNeverMissesAWall(t *testing.T) {
 			Min: physics.Vec3{X: x, Y: y},
 			Max: physics.Vec3{X: x + physics.FromMM(random(7000)), Y: y + physics.FromMM(random(7000)), Z: physics.FromMM(1000)},
 		}
-		near := lv.SolidsNear(area, nil)
-		for _, w := range all {
-			if area.Overlaps(w) && !slices.Contains(near, w) {
-				t.Fatalf("area %+v overlaps wall %+v, but SolidsNear left it out", area, w)
+		near := w.SolidsNear(area, nil)
+		for _, s := range all {
+			if area.Overlaps(s.Bounds) && !slices.Contains(near, s) {
+				t.Fatalf("area %+v overlaps solid %+v, but SolidsNear left it out", area, s.Bounds)
 			}
 		}
 	}
@@ -649,7 +638,8 @@ func TestCharacterCrossesAKilometre(t *testing.T) {
 	// Character starts in the westmost cell and holds east to the far end,
 	// passing the walls of 200 different cells on the way (the broadphase
 	// must keep up).
-	c := builtinContent(mustLevel([]string{strings.Repeat("#", 200)}, 5000))
+	g := gridOf([]string{strings.Repeat("#", 200)}, 5000)
+	c := builtinContent(g.level, g.spawns)
 	c.Placed = nil // no garden chair in the way at the far end
 	s := NewState(c)
 	Tick(c, s, []Input{{Kind: Join, Player: 1}, {Kind: Hold, Player: 1, Keys: KeyRight}})
@@ -664,62 +654,118 @@ func TestCharacterCrossesAKilometre(t *testing.T) {
 
 // ----------------------------------------------------------------- building levels
 
-func TestNewLevelRejectsBadGrids(t *testing.T) {
+func TestNewLevelRejectsBadMaps(t *testing.T) {
+	floor := SolidSpec{Look: "ground", Collides: true, Box: &BoxSpec{-1000, 1000, -1000, 1000, -50, 0}}
+	bounds := Bounds{WestMM: -1000, EastMM: 1000, SouthMM: -1000, NorthMM: 1000}
+	cube := [][3]int64{{0, 0, 0}, {1000, 0, 0}, {1000, 1000, 0}, {0, 1000, 0}, {0, 0, 1000}, {1000, 0, 1000}, {1000, 1000, 1000}, {0, 1000, 1000}}
+	cubeFaces := [][]int{{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}}
+	hull := func(change func(c [][3]int64, f [][]int) ([][3]int64, [][]int)) SolidSpec {
+		c := slices.Clone(cube)
+		f := make([][]int, len(cubeFaces))
+		for i := range cubeFaces {
+			f[i] = slices.Clone(cubeFaces[i])
+		}
+		c, f = change(c, f)
+		return SolidSpec{Look: "ground", Collides: true, Corners: c, Faces: f}
+	}
 	cases := []struct {
 		name   string
-		rows   []string
-		cellMM int64
+		bounds Bounds
+		solids []SolidSpec
 	}{
-		{"no rows", nil, 5000},
-		{"empty row", []string{""}, 5000},
-		{"ragged rows", []string{"##", "#"}, 5000},
-		{"unknown character", []string{"#x"}, 5000},
-		{"no floor", []string{"..", ".."}, 5000},
-		{"cell too small", []string{"#"}, MinCellMM - 1},
-		{"cell too big", []string{"#"}, MaxSideMM + 1},
-		{"wider than 1 km", []string{strings.Repeat("#", 201)}, 5000},
-		{"deeper than 1 km", slices.Repeat([]string{"#"}, 201), 5000},
+		{"empty bounds", Bounds{WestMM: 1000, EastMM: 1000, SouthMM: -1000, NorthMM: 1000}, []SolidSpec{floor}},
+		{"wider than 1 km", Bounds{WestMM: -600_000, EastMM: 600_000, SouthMM: -1000, NorthMM: 1000}, []SolidSpec{floor}},
+		{"nothing collides", bounds, []SolidSpec{{Look: "ground", Box: floor.Box}}},
+		{"neither collides nor is drawn", bounds, []SolidSpec{floor, {Box: floor.Box}}},
+		{"a look that is no name", bounds, []SolidSpec{{Look: "Ground!", Collides: true, Box: floor.Box}}},
+		{"an empty box", bounds, []SolidSpec{{Collides: true, Box: &BoxSpec{0, 0, 0, 1000, 0, 1000}}}},
+		{"a box beyond 1 km", bounds, []SolidSpec{{Collides: true, Box: &BoxSpec{0, 1_000_001, 0, 1000, 0, 1000}}}},
+		{"a box above the walls' tops", bounds, []SolidSpec{{Collides: true, Box: &BoxSpec{0, 1000, 0, 1000, 0, wallTopMM + 1}}}},
+		{"a box and a hull at once", bounds, []SolidSpec{{Collides: true, Box: floor.Box, Corners: cube, Faces: cubeFaces}}},
+		{"a hull with a missing face", bounds, []SolidSpec{hull(func(c [][3]int64, f [][]int) ([][3]int64, [][]int) { return c, f[1:] })}},
+		{"a hull turned inside out", bounds, []SolidSpec{hull(func(c [][3]int64, f [][]int) ([][3]int64, [][]int) {
+			for _, face := range f {
+				slices.Reverse(face)
+			}
+			return c, f
+		})}},
+		{"a hull with a dent", bounds, []SolidSpec{hull(func(c [][3]int64, f [][]int) ([][3]int64, [][]int) {
+			c[6] = [3]int64{500, 500, 400} // the top's north-east corner pushed down into the cube
+			return c, f
+		})}},
+		{"a hull's corner off its map", bounds, []SolidSpec{hull(func(c [][3]int64, f [][]int) ([][3]int64, [][]int) {
+			c[0][0] = -2_000_000
+			return c, f
+		})}},
 	}
 	for _, tc := range cases {
-		if _, err := NewLevel(LevelConfig{Rows: tc.rows, CellMM: tc.cellMM}); err == nil {
+		if _, err := NewLevel(LevelConfig{Bounds: tc.bounds, Solids: tc.solids}); err == nil {
 			t.Errorf("%s: got a level, want an error", tc.name)
 		}
+	}
+	// The cube itself is fine, and a box once its faces are read.
+	lv, err := NewLevel(LevelConfig{Bounds: bounds, Solids: []SolidSpec{floor, hull(func(c [][3]int64, f [][]int) ([][3]int64, [][]int) { return c, f })}})
+	if err != nil {
+		t.Fatalf("a cube given as a hull was refused: %v", err)
+	}
+	if !lv.solids[1].IsBox() {
+		t.Fatal("a cube given as a hull did not become a box")
 	}
 }
 
 func TestNewLevelAcceptsTheLargestMap(t *testing.T) {
-	rows := slices.Repeat([]string{strings.Repeat("#", 200)}, 200) // 1 km x 1 km, all floor
-	lv, err := NewLevel(LevelConfig{Rows: rows, CellMM: 5000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := len(allWalls(lv)); got != 4*200 {
+	rows := slices.Repeat([]string{strings.Repeat("#", 200)}, 200) // 1 km x 1 km, all floor, cell by cell
+	if got := len(gridOf(rows, 5000).walls); got != 4*200 {
 		t.Fatalf("got %d walls, want %d (only around the edge)", got, 4*200)
 	}
 }
 
-func TestNewLevelKeepsItsOwnCopyOfTheRows(t *testing.T) {
-	rows := []string{"##", "##"}
-	lv := mustLevel(rows, 5000)
-	rows[0] = ".."
-	if lv.Rows()[0] != "##" {
-		t.Fatal("changing the caller's rows changed the level")
+func TestNewLevelKeepsItsOwnCopyOfTheSolids(t *testing.T) {
+	box := BoxSpec{-1000, 1000, -1000, 1000, -50, 0}
+	solids := []SolidSpec{{Look: "ground", Collides: true, Box: &box}}
+	lv, err := NewLevel(LevelConfig{Bounds: Bounds{WestMM: -1000, EastMM: 1000, SouthMM: -1000, NorthMM: 1000}, Solids: solids})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box.TopMM = 5000
+	solids[0].Look = "edge"
+	if d := lv.Drawn()[0]; d.Box.TopMM != 0 || d.Look != "ground" {
+		t.Fatalf("changing the caller's solids changed the level: %+v", d)
 	}
 }
 
 func TestDefaultLevelIsTheZ(t *testing.T) {
 	lv := DefaultLevel()
-	if !slices.Equal(lv.Rows(), []string{"##.", ".##"}) || lv.CellMM() != 5000 {
-		t.Fatalf("got %v with %d mm cells, want the Z with 5000 mm cells", lv.Rows(), lv.CellMM())
+	if b := lv.Bounds(); b != (Bounds{WestMM: -7500, EastMM: 7500, SouthMM: -5000, NorthMM: 5000}) {
+		t.Fatalf("its bounds are %+v, want 15 x 10 m around the origin", b)
 	}
-}
-
-func TestRowZeroIsNorth(t *testing.T) {
-	// A grid with floor only in its top row: the floor must be north of the
-	// origin (positive y), and the empty bottom row south of it.
-	lv := mustLevel([]string{"#", "."}, 5000)
-	if c := lv.centres[0]; c.Y <= 0 {
-		t.Fatalf("the top row's centre is at y = %d, want it north of the origin (> 0)", c.Y)
+	// Two floors and eight endless walls collide; the floors and the walls'
+	// kerbs are drawn.
+	if got, drawn := len(lv.solids), len(lv.Drawn()); got != 10 || drawn != 10 {
+		t.Fatalf("it has %d solids that collide and draws %d, want 10 and 10", got, drawn)
+	}
+	// A Character walks the Z from its first cell to its edges, as on the
+	// built map: north to y = 5 m, west to x = -7.5 m, south to the step at y
+	// = 0 where cell 1,0 is empty.
+	c := DefaultContent()
+	b := characterBox
+	for _, tc := range []struct {
+		name string
+		keys Keys
+		want physics.Vec3
+	}{
+		{"north", KeyForward, physics.Vec3{X: physics.FromMM(-5000), Y: physics.FromMM(5000) - b.Max.Y}},
+		{"west", KeyLeft, physics.Vec3{X: physics.FromMM(-7500) - b.Min.X, Y: physics.FromMM(2500)}},
+		{"south", KeyBack, physics.Vec3{X: physics.FromMM(-5000), Y: -b.Min.Y}},
+	} {
+		s := joinedOn(c, 1)
+		Tick(c, s, []Input{{Kind: Hold, Player: 1, Keys: tc.keys}})
+		for range 200 {
+			Tick(c, s, nil)
+		}
+		if got := posOf(t, s, 1); got != tc.want {
+			t.Errorf("%s: stopped at %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -775,18 +821,18 @@ func TestTakePressOnlyTakesTheAskedKey(t *testing.T) {
 
 // ----------------------------------------------------------------- random walk
 
-// onTheFloor reports whether box b lies entirely on lv's floor: inside the
+// onTheFloor reports whether box b lies entirely on g's floor: inside the
 // grid, and over no empty cell.
-func onTheFloor(lv *Level, b physics.Box) bool {
-	west, _, _, north := lv.cellBoundsMM(0, 0)
-	_, east, south, _ := lv.cellBoundsMM(lv.depth-1, lv.width-1)
+func onTheFloor(g testGrid, b physics.Box) bool {
+	west, _, _, north := g.cellBoundsMM(0, 0)
+	_, east, south, _ := g.cellBoundsMM(g.depth-1, g.width-1)
 	if b.Min.X < physics.FromMM(west) || b.Max.X > physics.FromMM(east) || b.Min.Y < physics.FromMM(south) || b.Max.Y > physics.FromMM(north) {
 		return false
 	}
-	for row := range lv.depth {
-		for col := range lv.width {
-			minX, maxX, minY, maxY := lv.cellBoundsMM(row, col)
-			if !lv.isFloor(row, col) && b.Overlaps(physics.BoxMM(minX, maxX, minY, maxY, -1000, 10_000)) {
+	for row := range g.depth {
+		for col := range g.width {
+			minX, maxX, minY, maxY := g.cellBoundsMM(row, col)
+			if !g.isFloor(row, col) && b.Overlaps(physics.BoxMM(minX, maxX, minY, maxY, -1000, 10_000)) {
 				return false
 			}
 		}
@@ -799,7 +845,7 @@ func onTheFloor(lv *Level, b physics.Box) bool {
 // floor of the Z. "Random" from a fixed seed, so the test does the same thing
 // every run. This is the test that catches mistakes at the Z's inside corners.
 func TestRandomWalkStaysInsideTheZ(t *testing.T) {
-	walls := allWalls(testLevel)
+	walls := testZ.walls
 	s := joined(1)
 	seed := uint32(12345)
 	for i := 0; i < 20000; i++ {
@@ -816,7 +862,7 @@ func TestRandomWalkStaysInsideTheZ(t *testing.T) {
 				t.Fatalf("tick %d: Character at %v is inside a wall", i, body.Min)
 			}
 		}
-		if !onTheFloor(testLevel, body) {
+		if !onTheFloor(testZ, body) {
 			t.Fatalf("tick %d: Character at %v left the floor", i, body.Min)
 		}
 	}
@@ -827,7 +873,7 @@ func TestRandomWalkStaysInsideTheZ(t *testing.T) {
 // the 1 m jump cleared them. The random walk above, looking any way and
 // jumping as it goes.
 func TestJumpingNeverLeavesTheZ(t *testing.T) {
-	walls := allWalls(testLevel)
+	walls := testZ.walls
 	s := joined(1)
 	seed := uint32(54321)
 	for i := 0; i < 20000; i++ {
@@ -846,7 +892,7 @@ func TestJumpingNeverLeavesTheZ(t *testing.T) {
 				t.Fatalf("tick %d: Character at %v is inside a wall", i, body.Min)
 			}
 		}
-		if !onTheFloor(testLevel, body) {
+		if !onTheFloor(testZ, body) {
 			t.Fatalf("tick %d: Character at %v left the floor", i, body.Min)
 		}
 	}

@@ -138,7 +138,7 @@ type MoverSpec struct {
 // SpawnSpec is a point where players appear: a position on the floor and the
 // heading they face, like a compass.
 type SpawnSpec struct {
-	XMM, YMM        int64
+	XMM, YMM, ZMM   int64
 	HeadingMilliDeg int64
 }
 
@@ -166,18 +166,17 @@ type PieceSpec struct {
 }
 
 // ContentSpec is everything an instance plays, as designed: the level (the
-// map's grid, already built), the prefabs (every one the map uses, the
-// players' included), the spawn points, the placed entities, the pieces and,
-// since map documents version 3, the areas (areas.go).
+// built map's solids, already checked), the prefabs (every one the map uses,
+// the players' included), the spawn points, the placed entities, the pieces
+// and the areas (areas.go).
 //
-// The z of a placed entity or piece is its height above the floor under it:
-// over a raised cell, above that cell's level (map documents version 3; the
-// docs always called it "above the floor", which was z = 0 until then). A
-// spawn point stands on the floor under it.
+// Every position is a point of the world, its z included: the built map
+// gives heights as they are (since 2026-12-15; until then a z counted from
+// the floor under it, which the map's grid gave).
 type ContentSpec struct {
 	Level   *Level
 	Prefabs []PrefabSpec
-	Spawns  []SpawnSpec // none: players appear in the middle of the floor cells, facing south
+	Spawns  []SpawnSpec // at least one: exodustWeb's builder puts one in the middle of every floor cell of a map that has none
 	Placed  []PlacementSpec
 	Pieces  []PieceSpec
 	Areas   []AreaSpec
@@ -236,31 +235,26 @@ func NewContent(spec ContentSpec) (*Content, error) {
 	return c, nil
 }
 
-// addSpawns checks the spawn points and keeps them, or, with none, makes one
-// in the middle of every floor cell, facing south.
+// addSpawns checks the spawn points and keeps them: at least one, inside the
+// map.
 func (c *Content) addSpawns(spawns []SpawnSpec) error {
+	if len(spawns) == 0 {
+		return errors.New("there is no spawn point: players would have nowhere to appear")
+	}
 	if len(spawns) > MaxSpawns {
 		return fmt.Errorf("%d spawn points; at most %d", len(spawns), MaxSpawns)
 	}
 	for i, sp := range spawns {
+		what := fmt.Sprintf("spawn point %d", i+1)
 		heading, err := headingOf(sp.HeadingMilliDeg)
 		if err != nil {
-			return fmt.Errorf("spawn point %d: %w", i+1, err)
+			return fmt.Errorf("%s: %w", what, err)
 		}
-		if !withinMap(sp.XMM) || !withinMap(sp.YMM) {
-			return fmt.Errorf("spawn point %d is outside the map", i+1)
+		pos, err := c.placedAt(what, sp.XMM, sp.YMM, sp.ZMM)
+		if err != nil {
+			return err
 		}
-		floorMM, ground := c.Level.floorUnderMM(sp.XMM, sp.YMM)
-		if !ground {
-			return fmt.Errorf("spawn point %d, at (%d, %d) mm, is not over the floor", i+1, sp.XMM, sp.YMM)
-		}
-		pos := physics.Vec3{X: physics.FromMM(sp.XMM), Y: physics.FromMM(sp.YMM), Z: physics.FromMM(floorMM)}
 		c.Spawns = append(c.Spawns, Spawn{Pos: pos, Heading: heading})
-	}
-	if len(c.Spawns) == 0 {
-		for _, centre := range c.Level.centres {
-			c.Spawns = append(c.Spawns, Spawn{Pos: centre, Heading: southFacing})
-		}
 	}
 	return nil
 }
@@ -301,21 +295,18 @@ func (c *Content) addPlaced(placed []PlacementSpec, ids map[string]PrefabID) err
 }
 
 // placedAt checks where the map puts something (what, for the error): inside
-// the map's rectangle, edges included, and zMM above the floor under it
-// (over an empty cell, above 0: what is put there falls, and the world edge
-// removes it), up to below the world edge's ceiling. It returns that point.
+// the map's bounds, edges included, and from the world edge's floor up to
+// below its ceiling, where the world edge would remove it (rules.go). It
+// returns that point.
 func (c *Content) placedAt(what string, xMM, yMM, zMM int64) (physics.Vec3, error) {
-	lv := c.Level
-	west, north := lv.westMM(), lv.northMM()
-	east, south := west+int64(lv.width)*lv.cellMM, north-int64(lv.depth)*lv.cellMM
-	if xMM < west || xMM > east || yMM < south || yMM > north {
+	b := c.Level.bounds
+	if xMM < b.WestMM || xMM > b.EastMM || yMM < b.SouthMM || yMM > b.NorthMM {
 		return physics.Vec3{}, fmt.Errorf("%s is outside the map", what)
 	}
-	floorMM, _ := lv.floorUnderMM(xMM, yMM)
-	if zMM < 0 || floorMM+zMM >= maxPlacedZMM {
-		return physics.Vec3{}, fmt.Errorf("%s is %d mm above the floor; it must be 0 to %d", what, zMM, maxPlacedZMM-1-floorMM)
+	if zMM < -edgeFloorMM || zMM >= maxPlacedZMM {
+		return physics.Vec3{}, fmt.Errorf("%s is %d mm high; it must be %d to %d", what, zMM, -edgeFloorMM, maxPlacedZMM-1)
 	}
-	return physics.Vec3{X: physics.FromMM(xMM), Y: physics.FromMM(yMM), Z: physics.FromMM(floorMM + zMM)}, nil
+	return physics.Vec3{X: physics.FromMM(xMM), Y: physics.FromMM(yMM), Z: physics.FromMM(zMM)}, nil
 }
 
 // build checks a prefab's design and turns it into a Prefab.

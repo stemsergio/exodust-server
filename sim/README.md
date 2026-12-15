@@ -30,6 +30,9 @@
 >   chose that day on Claude's options in `../MAPS.md`); `jump.go`, missing from "Files" since
 >   2026-12-10; and the landing styles in "Today" (known bug 21: Sergio asked for both, Classic,
 >   Claude's, and Dynamic, his, to test).
+> - Updated by Claude on 2026-12-15, with the built map (`../MAPS.md`: Sergio's decision that the
+>   map editor's grid stays in the editor, and his choice of convex solids first): `world.go`,
+>   `pieces.go`, `spec.go` and the test grids of `grid_test.go`, in "Files" and "Today".
 
 The game: entities made from prefabs, their components, and the systems that run on them one
 tick at a time. `Tick(content, state, inputs)` changes the state in place. The design is in
@@ -63,8 +66,9 @@ Files:
   world), and the built-in content (`DefaultContent`: the Z, the two first prefabs and a garden
   chair).
 - `pieces.go`: the map's pieces, static props baked into the static world (`staticWorld`: the
-  level's walls and floor plus the pieces' boxes, indexed by the level's cells). It is the
-  `physics.StaticWorld`. Which prefabs can be pieces (`canBePiece`).
+  level's solids that collide plus the pieces' boxes, indexed by cells of 4 m of its own). It is
+  the `physics.StaticWorld`. Which prefabs can be pieces (`canBePiece`). `Content.Over`: whether
+  a body could stand over a point, for brains.
 - `spec.go`: design data as exodustWeb makes it (`PrefabSpec`, `SpawnSpec`, `PlacementSpec`,
   `ContentSpec`, in whole thousandths: mm, g, thousandths of a degree) and `NewContent`, which
   checks it against sim's own limits and turns it into a `Content`; `facing`, which turns a box
@@ -74,9 +78,12 @@ Files:
   positions and velocities back, who stands on something, and who is in the air;
   `physicsConfig`, the engine's settings for the game.
 - `rules.go`: phase 5, the world rules: today the world edge.
-- `world.go`: the `Level`, built from the map's grid: its walls and its floor, the grid's part of
-  the static world; since map documents version 3, each cell's level (a raised cell is a solid
-  block with cliffs) and the wall runs (`../MAPS.md`).
+- `world.go`: the `Level`, the map as built (since 2026-12-15): its bounds and its solids, boxes or
+  hulls, each colliding, drawn (a look), or both, checked (a hull must close a convex solid with
+  volume); `DefaultLevel`, the built Z. It knows no cells: exodustWeb's builder does
+  (`../MAPS.md`, "The built map").
+- `grid_test.go`: tests only. A test's grid built the way exodustWeb's builder builds one, cell by
+  cell, so that the tests written on grids keep them.
 - `areas.go`: the map's areas (version 3): checked and kept in the `Content`; nothing uses them yet.
 - `jump.go`: the committed jump (plan step 12): its die, and the aim kept within its limit in the
   air. The landing that leads to the next jump is `steer`'s, in `move.go`.
@@ -85,10 +92,12 @@ Files:
 
 Today (plan step 6, 2026-12-05; none of it run yet):
 - Prefabs and maps come from exodustWeb's game maker as design data, which `NewContent` checks:
-  prefabs by name, players as the one called `character` (it must have a Control), spawn points
-  over the floor (none: the middle of every floor cell, facing south), placed entities inside the
-  map, each able to switch its prefab's `visible`, `active` and `gravity`. A box collider turns by
-  the quarter turn nearest to its entity's heading: physics boxes never turn.
+  prefabs by name, players as the one called `character` (it must have a Control), at least one
+  spawn point (the builder puts one in the middle of every floor cell of a map without any),
+  spawn points and placed entities inside the map's bounds, each entity able to switch its
+  prefab's `visible`, `active` and `gravity`; every height as the built map gives it (since
+  2026-12-15). A box collider turns by the quarter turn nearest to its entity's heading: physics
+  boxes never turn.
 - Built in, for when exodustWeb has no map (`DefaultContent`): `character`, a 60 kg dynamic
   capsule drawn with keshin-chibi, and `garden-chair`, a static prop standing in the middle of the
   Z's last floor cell. exodustWeb seeds the same two.
@@ -101,8 +110,8 @@ Today (plan step 6, 2026-12-05; none of it run yet):
   stops it in 3; it never cancels a push. On the ground Characters turn to face where their player
   looks, 720° per second, keys or not (since 2026-12-11; until then they faced where they walked).
   In the air, jumping or falling, they have no control until they land (`Mover.Airborne`; falls
-  since 2026-12-11). Gravity holds them on the floor; walls stop them by an exact sweep, and they
-  block each other and the chair, pushing by mass.
+  since 2026-12-11). Gravity holds them on the floor, a solid like the walls (since 2026-12-15);
+  walls stop them by an exact sweep, and they block each other and the chair, pushing by mass.
 - Landing (since 2026-12-11, known bug 21; not run yet): two styles per prefab, for Sergio to
   test. Classic stands a moment on the ground before the next jump; Dynamic jumps at once after a
   burst of what the legs and the ground would have done, and braces on `KeyBrace` (feet planted,

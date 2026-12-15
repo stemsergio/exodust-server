@@ -3,8 +3,14 @@ package main
 // The game maker's documents as exodustWeb sends them, and how they become
 // what sim checks and plays (plan step 6, 2026-12-05).
 //
-// exodustWeb's side of this contract: Models/MapDocument.cs and
-// Models/PrefabDocument.cs (the documents) and Controllers/InternalMapsController.cs
+// A map arrives built (since 2026-12-15): not the document the map editor
+// edits, with its grid of cells, but the world geometry exodustWeb's builder
+// makes of it, and the things it places, every height as it is (Sergio's
+// decision of that day: the editor's limits stay in the editor; ../../MAPS.md,
+// "The built map"). This server knows no cells.
+//
+// exodustWeb's side of this contract: Models/BuiltMap.cs (the built map and
+// its builder), Models/PrefabDocument.cs, and Controllers/InternalMapsController.cs
 // (the answer that carries them, see mapsource.go). Change both sides together.
 //
 // The numbers in the documents are designers' numbers: metres, kilograms,
@@ -27,45 +33,46 @@ import (
 )
 
 const (
-	// The document versions this server reads. A newer one means exodustWeb
-	// changed a format: update this file first. Maps: version 3 since
-	// 2026-12-11 (the layered grid, ../../MAPS.md); version 2, the same
-	// without levels, wall runs and areas, still reads (exodustWeb upgrades
-	// what it sends, but a server may meet a site from before).
-	minMapSchemaVersion = 2
-	mapSchemaVersion    = 3
-	prefabSchemaVersion = 1
+	// The versions this server reads. A newer one means exodustWeb changed a
+	// format: update this file first. Built maps: version 1 since
+	// 2026-12-15; before that day the server read the map editor's
+	// documents, versions 2 and 3, and no longer does.
+	builtMapSchemaVersion = 1
+	prefabSchemaVersion   = 1
 )
 
-// mapDocument mirrors MapDocument.cs. Fields this server doesn't use are
-// skipped by the JSON decoder.
-type mapDocument struct {
+// builtMap mirrors BuiltMap.cs. Fields this server doesn't use are skipped by
+// the JSON decoder.
+type builtMap struct {
 	SchemaVersion int         `json:"schemaVersion"`
-	CellSizeMM    int64       `json:"cellSizeMm"`
-	Width         int         `json:"width"`
-	Depth         int         `json:"depth"`
-	Floor         []string    `json:"floor"`
+	Bounds        boundsDoc   `json:"bounds"`
 	MaxPlayers    *int        `json:"maxPlayers"` // a pointer tells a missing field (use the default) from a real 0
+	Solids        []solidDoc  `json:"solids"`
 	Spawns        []spawnDoc  `json:"spawns"`
 	Entities      []entityDoc `json:"entities"`
-	Pieces        []pieceDoc  `json:"pieces"` // since 2026-12-06 (sim/pieces.go); an optional field, so still version 2
-
-	// Since version 3 (2026-12-11), all optional: each cell's level (rows of
-	// sim.LevelDigits, like the floor's), the wall runs, and the areas.
-	Levels []string  `json:"levels"`
-	Walls  []wallDoc `json:"walls"`
-	Areas  []areaDoc `json:"areas"`
+	Pieces        []pieceDoc  `json:"pieces"`
+	Areas         []areaDoc   `json:"areas"`
 }
 
-// wallDoc is a wall run: from (x1, y1) to (x2, y2), corners of the grid in
-// metres, rising height metres above the higher floor beside it, or endless.
-type wallDoc struct {
-	X1      json.Number `json:"x1"`
-	Y1      json.Number `json:"y1"`
-	X2      json.Number `json:"x2"`
-	Y2      json.Number `json:"y2"`
-	Height  json.Number `json:"height"`
-	Endless bool        `json:"endless"`
+// boundsDoc is the map's rectangle seen from above, in metres.
+type boundsDoc struct {
+	West  json.Number `json:"west"`
+	East  json.Number `json:"east"`
+	South json.Number `json:"south"`
+	North json.Number `json:"north"`
+}
+
+// solidDoc is a solid of the map (sim/world.go), in metres: a box, as
+// [west, east, south, north, bottom, top], or a hull, its corners as [x, y,
+// z] and its faces as the indices of their corners, counter-clockwise seen
+// from outside. Look is what clients draw it as ("" or missing: not drawn);
+// collides, missing, is true.
+type solidDoc struct {
+	Look     string          `json:"look"`
+	Collides *bool           `json:"collides"`
+	Box      []json.Number   `json:"box"`
+	Corners  [][]json.Number `json:"corners"`
+	Faces    [][]int         `json:"faces"`
 }
 
 // areaDoc is an area (sim/areas.go): its centre in metres, and a rectangle's
@@ -81,30 +88,51 @@ type areaDoc struct {
 	Radius json.Number `json:"radius"`
 }
 
-// levelConfig reads the map's grid, levels and wall runs into what
-// sim.NewLevel builds and checks.
-func (d mapDocument) levelConfig() (sim.LevelConfig, error) {
-	cfg := sim.LevelConfig{Rows: d.Floor, CellMM: d.CellSizeMM, Levels: d.Levels}
+// levelConfig reads the map's bounds and solids into what sim.NewLevel
+// builds and checks.
+func (d builtMap) levelConfig() (sim.LevelConfig, error) {
 	var r reader
-	for i, w := range d.Walls {
-		what := fmt.Sprintf("wall run %d", i+1)
-		ws := sim.WallSpec{
-			X1MM:    r.milli(w.X1, what, "x1", required),
-			Y1MM:    r.milli(w.Y1, what, "y1", required),
-			X2MM:    r.milli(w.X2, what, "x2", required),
-			Y2MM:    r.milli(w.Y2, what, "y2", required),
-			Endless: w.Endless,
+	cfg := sim.LevelConfig{Bounds: sim.Bounds{
+		WestMM:  r.milli(d.Bounds.West, "bounds", "west", required),
+		EastMM:  r.milli(d.Bounds.East, "bounds", "east", required),
+		SouthMM: r.milli(d.Bounds.South, "bounds", "south", required),
+		NorthMM: r.milli(d.Bounds.North, "bounds", "north", required),
+	}}
+	for i, sd := range d.Solids {
+		what := fmt.Sprintf("solid %d", i+1)
+		ss := sim.SolidSpec{Look: sd.Look, Collides: sd.Collides == nil || *sd.Collides, Faces: sd.Faces}
+		switch {
+		case sd.Box != nil:
+			if len(sd.Box) != 6 {
+				return sim.LevelConfig{}, fmt.Errorf("%s: a box is 6 numbers (west, east, south, north, bottom, top), not %d", what, len(sd.Box))
+			}
+			ss.Box = &sim.BoxSpec{
+				WestMM:   r.milli(sd.Box[0], what, "west", required),
+				EastMM:   r.milli(sd.Box[1], what, "east", required),
+				SouthMM:  r.milli(sd.Box[2], what, "south", required),
+				NorthMM:  r.milli(sd.Box[3], what, "north", required),
+				BottomMM: r.milli(sd.Box[4], what, "bottom", required),
+				TopMM:    r.milli(sd.Box[5], what, "top", required),
+			}
+		default: // a hull; with no corners at all, sim says what is missing
+			for k, c := range sd.Corners {
+				if len(c) != 3 {
+					return sim.LevelConfig{}, fmt.Errorf("%s: corner %d is 3 numbers (x, y, z), not %d", what, k+1, len(c))
+				}
+				ss.Corners = append(ss.Corners, [3]int64{
+					r.milli(c[0], what, "x", required),
+					r.milli(c[1], what, "y", required),
+					r.milli(c[2], what, "z", required),
+				})
+			}
 		}
-		if !w.Endless {
-			ws.HeightMM = r.milli(w.Height, what, "height", required)
-		}
-		cfg.Walls = append(cfg.Walls, ws)
+		cfg.Solids = append(cfg.Solids, ss)
 	}
 	return cfg, r.err
 }
 
-// pieceDoc is a piece the map places: its prefab's name, where (metres; z up
-// from the floor), its heading (0, 90, 180 or 270 degrees) and the switches it
+// pieceDoc is a piece the map places: its prefab's name, where (metres, its z
+// as it is), its heading (0, 90, 180 or 270 degrees) and the switches it
 // changes (visible, active; a piece has no gravity).
 type pieceDoc struct {
 	Prefab    string        `json:"prefab"`
@@ -115,15 +143,17 @@ type pieceDoc struct {
 	Overrides *overridesDoc `json:"overrides"`
 }
 
-// spawnDoc is a spawn point: metres east and north, a compass heading in degrees.
+// spawnDoc is a spawn point: metres east, north and up (on the floor there),
+// a compass heading in degrees.
 type spawnDoc struct {
 	X       json.Number `json:"x"`
 	Y       json.Number `json:"y"`
+	Z       json.Number `json:"z"`
 	Heading json.Number `json:"heading"`
 }
 
-// entityDoc is an entity the map places: its prefab's name, where (metres; z
-// up from the floor), its heading (degrees), the switches it changes, and the
+// entityDoc is an entity the map places: its prefab's name, where (metres,
+// its z as it is), its heading (degrees), the switches it changes, and the
 // brain that drives it, if any (plan step 7; brains.go).
 type entityDoc struct {
 	Prefab    string        `json:"prefab"`
@@ -135,7 +165,8 @@ type entityDoc struct {
 	Brain     *brainDoc     `json:"brain"`
 }
 
-// brainDoc mirrors MapBrain in MapDocument.cs.
+// brainDoc mirrors MapBrain in MapDocument.cs, which the built map carries
+// as the editor wrote it.
 type brainDoc struct {
 	Kind   string      `json:"kind"`   // "wander" or "patrol"
 	Wait   json.Number `json:"wait"`   // seconds at each point
@@ -233,7 +264,7 @@ type moverDoc struct {
 }
 
 // contentSpec turns exodustWeb's answer into the design sim checks and plays,
-// on lv, the map's grid (already built).
+// on lv, the map's level (already checked).
 func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
 	spec := sim.ContentSpec{Level: lv}
 	for _, p := range a.Prefabs {
@@ -245,15 +276,16 @@ func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
 	}
 
 	var r reader
-	for i, sp := range a.Document.Spawns {
+	for i, sp := range a.Map.Spawns {
 		what := fmt.Sprintf("spawn point %d", i+1)
 		spec.Spawns = append(spec.Spawns, sim.SpawnSpec{
 			XMM:             r.milli(sp.X, what, "x", required),
 			YMM:             r.milli(sp.Y, what, "y", required),
+			ZMM:             r.milli(sp.Z, what, "z", optional),
 			HeadingMilliDeg: r.milli(sp.Heading, what, "heading", optional),
 		})
 	}
-	for i, e := range a.Document.Entities {
+	for i, e := range a.Map.Entities {
 		what := fmt.Sprintf("entity %d", i+1)
 		ps := sim.PlacementSpec{
 			Prefab:          e.Prefab,
@@ -267,7 +299,7 @@ func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
 		}
 		spec.Placed = append(spec.Placed, ps)
 	}
-	for i, p := range a.Document.Pieces {
+	for i, p := range a.Map.Pieces {
 		what := fmt.Sprintf("piece %d", i+1)
 		ps := sim.PieceSpec{
 			Prefab:          p.Prefab,
@@ -281,7 +313,7 @@ func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
 		}
 		spec.Pieces = append(spec.Pieces, ps)
 	}
-	for i, ar := range a.Document.Areas {
+	for i, ar := range a.Map.Areas {
 		what := fmt.Sprintf("area %d", i+1)
 		as := sim.AreaSpec{
 			Name:  ar.Name,

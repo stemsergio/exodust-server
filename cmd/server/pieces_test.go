@@ -21,11 +21,11 @@ const stoneBlockJSON = `{"name":"stone-block","revision":2,"document":{"schemaVe
 	"visual":{"model":"stone-block","visible":true}}}`
 
 func TestFetchAMapWithPieces(t *testing.T) {
-	// Two 5 m cells, x = -5..5 m: a block facing east in the west cell, and
-	// a hidden one (it still collides) in the east cell.
-	body := `{"id":1,"name":"X","revision":1,"document":{"schemaVersion":2,"cellSizeMm":5000,"width":2,"depth":1,"floor":["##"],
-		"pieces":[{"prefab":"stone-block","x":-2.5,"y":0,"z":0,"heading":90},
-		          {"prefab":"stone-block","x":2.5,"y":0,"z":0,"heading":180,"overrides":{"visible":false}}]},
+	// One 5 m cell, x = -2.5..2.5 m: a block facing east in its west half,
+	// and a hidden one (it still collides) in its east half.
+	body := `{"id":1,"name":"X","revision":1,"map":{` + oneCellJSON + `,
+		"pieces":[{"prefab":"stone-block","x":-1.5,"y":0,"z":0,"heading":90},
+		          {"prefab":"stone-block","x":1.5,"y":0,"z":0,"heading":180,"overrides":{"visible":false}}]},
 		"prefabs":[` + characterJSON + `,` + stoneBlockJSON + `]}`
 	srv := fakeExodustWeb(t, http.StatusOK, "", body)
 	m, _, err := newMapSource(srv.URL, testKey, 1).fetch("")
@@ -46,10 +46,11 @@ func TestFetchAMapWithPieces(t *testing.T) {
 	if err := json.Unmarshal(msg, &w); err != nil {
 		t.Fatal(err)
 	}
-	if w.V != protocol.Version || w.Type != "welcome" || w.You != 1 || w.Map.Name != "X" || w.Map.CellMM != 5000 || len(w.Map.Floor) != 1 {
+	if w.V != protocol.Version || w.Type != "welcome" || w.You != 1 || w.Map.Name != "X" ||
+		w.Map.Bounds != [4]int32{-2500, 2500, -2500, 2500} || len(w.Map.Solids) != 1 || w.Map.Solids[0].Look != "ground" {
 		t.Fatalf("got welcome %+v", w)
 	}
-	if want := [][5]int32{{2, -2500, 0, 0, 1}}; !reflect.DeepEqual(w.Map.Pieces, want) {
+	if want := [][5]int32{{2, -1500, 0, 0, 1}}; !reflect.DeepEqual(w.Map.Pieces, want) {
 		t.Fatalf("got pieces %v, want %v", w.Map.Pieces, want)
 	}
 	if want := (protocol.Prefab{ID: 2, Name: "stone-block", Model: "stone-block"}); len(w.Prefabs) != 2 || w.Prefabs[1] != want {

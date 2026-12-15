@@ -7,14 +7,31 @@ import "testing"
 // sweep must stop them.
 
 // testWorld is a StaticWorld for tests: these walls, near everything; and,
-// when ground is true, the ground at height 0 under every point.
+// when ground is true, a floor under them: a slab 2 km wide, its top at 0.
 type testWorld struct {
 	walls  []Box
 	ground bool
 }
 
-func (w testWorld) SolidsNear(area Box, into []Box) []Box { return append(into, w.walls...) }
-func (w testWorld) GroundAt(x, y Fixed) (Fixed, bool)     { return 0, w.ground }
+func (w testWorld) SolidsNear(area Box, into []Solid) []Solid {
+	into = append(into, boxes(w.walls...)...)
+	if w.ground {
+		into = append(into, BoxSolid(groundSlab))
+	}
+	return into
+}
+
+// groundSlab is the floor of testWorld: 2 km wide, 1 m thick, its top at 0.
+var groundSlab = BoxMM(-1_000_000, 1_000_000, -1_000_000, 1_000_000, -1000, 0)
+
+// boxes returns a solid for each box.
+func boxes(bs ...Box) []Solid {
+	var solids []Solid
+	for _, b := range bs {
+		solids = append(solids, BoxSolid(b))
+	}
+	return solids
+}
 
 // chair is a garden chair's box: 0.58 x 0.60 x 0.99 m, measured from its
 // origin, on the floor under its middle.
@@ -24,9 +41,9 @@ var chair = BoxMM(-288, 288, -240, 363, 0, 992)
 var thinWall = BoxMM(1000, 1050, -1000, 1000, 0, 500)
 
 // slideFromOrigin slides the chair from the origin by step against walls,
-// with no ground, and returns where it ends.
+// with no floor, and returns where it ends.
 func slideFromOrigin(step Vec3, walls ...Box) Vec3 {
-	pos, _ := slide(Vec3{}, chair, step, walls, testWorld{})
+	pos, _ := slide(Vec3{}, chair, step, boxes(walls...))
 	return pos
 }
 
@@ -78,20 +95,20 @@ func TestWallsBesideBehindOrAboveDoNotStop(t *testing.T) {
 func TestDiagonalSlidesAlongAWall(t *testing.T) {
 	// North-east into the thin wall: X stops at the wall, Y goes on, and only
 	// X is reported cut short.
-	pos, hit := slide(Vec3{}, chair, Vec3{X: FromMM(5000), Y: FromMM(300)}, []Box{thinWall}, testWorld{})
+	pos, hit := slide(Vec3{}, chair, Vec3{X: FromMM(5000), Y: FromMM(300)}, boxes(thinWall))
 	if want := (Vec3{X: FromMM(1000) - chair.Max.X, Y: FromMM(300)}); pos != want || hit != [3]bool{true, false, false} {
 		t.Fatalf("ended at %v with hits %v, want %v with only X hit", pos, hit, want)
 	}
 }
 
-func TestTheGroundHoldsWhatIsAboveIt(t *testing.T) {
-	ground := testWorld{ground: true}
-	if pos, hit := slide(Vec3{Z: FromMM(100)}, chair, Vec3{Z: FromMM(-500)}, nil, ground); pos.Z != 0 || !hit[2] {
-		t.Errorf("falling from 10 cm: ended at z = %d (hit %v), want on the ground", pos.Z, hit[2])
+func TestAFloorHoldsWhatIsAboveIt(t *testing.T) {
+	floor := boxes(groundSlab)
+	if pos, hit := slide(Vec3{Z: FromMM(100)}, chair, Vec3{Z: FromMM(-500)}, floor); pos.Z != 0 || !hit[2] {
+		t.Errorf("falling from 10 cm: ended at z = %d (hit %v), want on the floor", pos.Z, hit[2])
 	}
-	// Already below the ground (it fell through a hole): it keeps falling.
-	if pos, _ := slide(Vec3{Z: FromMM(-100)}, chair, Vec3{Z: FromMM(-500)}, nil, ground); pos.Z != FromMM(-600) {
-		t.Errorf("below the ground: ended at z = %d, want %d", pos.Z, FromMM(-600))
+	// Already inside the floor (it fell through a hole): it keeps falling.
+	if pos, _ := slide(Vec3{Z: FromMM(-100)}, chair, Vec3{Z: FromMM(-500)}, floor); pos.Z != FromMM(-600) {
+		t.Errorf("inside the floor: ended at z = %d, want %d", pos.Z, FromMM(-600))
 	}
 }
 

@@ -15,14 +15,15 @@ var guardJSON = strings.Replace(strings.Replace(characterJSON,
 	`"name":"character"`, `"name":"guard"`, 1),
 	`"layer":"character"`, `"layer":"npc"`, 1)
 
-// guardedMapJSON is the Z with 5 m cells (x = -7.5..7.5 m, y = -5..5 m) and
-// one guard in the middle of cell 0,1, at (0, 2.5) m, with brain (a JSON
-// object, or "null"). A chair stands in cell 1,2 with the same brain.
+// guardedMapJSON is the Z with 5 m cells (x = -7.5..7.5 m, y = -5..5 m),
+// built, and one guard in the middle of cell 0,1, at (0, 2.5) m, with brain
+// (a JSON object, or "null"). A chair stands in cell 1,2 with the same brain.
 func guardedMapJSON(brain string) string {
 	return `{"id":9,"name":"Guarded","revision":2,
-		"document":{"schemaVersion":2,"cellSizeMm":5000,"width":3,"depth":2,"floor":["##.",".##"],
-		            "entities":[{"prefab":"guard","x":0,"y":2.5,"z":0,"heading":180,"brain":` + brain + `},
-		                        {"prefab":"garden-chair","x":5,"y":-2.5,"z":0,"heading":180,"brain":` + brain + `}]},
+		"map":{"schemaVersion":1,"bounds":` + zBoundsJSON + `,"solids":` + zSolidsJSON + `,
+		       "spawns":[{"x":-5,"y":2.5,"z":0,"heading":180}],
+		       "entities":[{"prefab":"guard","x":0,"y":2.5,"z":0,"heading":180,"brain":` + brain + `},
+		                   {"prefab":"garden-chair","x":5,"y":-2.5,"z":0,"heading":180,"brain":` + brain + `}]},
 		"prefabs":[` + characterJSON + `,` + gardenChairJSON + `,` + guardJSON + `]}`
 }
 
@@ -165,7 +166,7 @@ func TestAWandererStaysNearHomeOverTheFloor(t *testing.T) {
 		if math.Hypot(p.x-home.x, p.y-home.y) > 10+1e-9 {
 			t.Fatalf("picked %v, more than 10 m from home", p)
 		}
-		if !overFloorMM(b.level, int64(math.Round(p.x*1000)), int64(math.Round(p.y*1000))) {
+		if !b.world.Over(int64(math.Round(p.x*1000)), int64(math.Round(p.y*1000))) {
 			t.Fatalf("picked %v, not over the floor", p)
 		}
 	}

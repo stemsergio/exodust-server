@@ -8,7 +8,8 @@ import (
 
 // Areas: named rectangles and circles a map marks on its floor (map documents
 // version 3, 2026-12-11: the layered grid of ../MAPS.md, chosen by Sergio that
-// day; known bug 7 in exodustWeb's KNOWN_BUGS.md). Seen from above, they reach
+// day; known bug 7 in exodustWeb's KNOWN_BUGS.md); since 2026-12-15 they come
+// in the built map, as the editor placed them. Seen from above, they reach
 // from the bottom of the world to its top. Their kind says what they are for:
 //
 //   - spawn: where players appear (spawners and spawn areas: known bug 15),
@@ -70,9 +71,7 @@ func (c *Content) addAreas(areas []AreaSpec) error {
 	if len(areas) > MaxAreas {
 		return fmt.Errorf("%d areas; at most %d", len(areas), MaxAreas)
 	}
-	lv := c.Level
-	west, north := lv.westMM(), lv.northMM()
-	east, south := west+int64(lv.width)*lv.cellMM, north-int64(lv.depth)*lv.cellMM
+	b := c.Level.bounds
 	names := make(map[string]bool, len(areas)) // only looked up, never walked
 	for i, as := range areas {
 		what := fmt.Sprintf("area %d (%s)", i+1, as.Name)
@@ -94,7 +93,7 @@ func (c *Content) addAreas(areas []AreaSpec) error {
 		default:
 			return fmt.Errorf("%s: there is no kind of area %q", what, as.Kind)
 		}
-		if as.XMM < west || as.XMM > east || as.YMM < south || as.YMM > north {
+		if as.XMM < b.WestMM || as.XMM > b.EastMM || as.YMM < b.SouthMM || as.YMM > b.NorthMM {
 			return fmt.Errorf("%s: its centre is outside the map", what)
 		}
 		a.Centre = physics.Vec3{X: physics.FromMM(as.XMM), Y: physics.FromMM(as.YMM)}

@@ -6,7 +6,8 @@ package main
 // (../../protocol), which the browser and the load bot read too. Since
 // 2026-12-10 (the jump, plan step 12): protocol version 6; since 2026-12-11
 // (known bugs 3 and 4): version 7, the same messages with new meanings;
-// version 8 the map's levels and walls, and version 9 the brace.
+// version 8 the map's levels and walls, version 9 the brace, and version 10
+// (2026-12-15) the map as built.
 
 import (
 	"encoding/json"
@@ -99,10 +100,10 @@ func encodeWelcome(id sim.PlayerID, m playedMap) ([]byte, error) {
 	})
 }
 
-// encodeMap encodes the welcome's "map" for map name, playing c: its grid,
-// its levels and wall runs (since protocol version 8), and the pieces clients
-// draw (the invisible ones only collide, so they stay here). Done once per
-// map, when it loads.
+// encodeMap encodes the welcome's "map" for map name, playing c: its bounds,
+// the solids clients draw (since protocol version 10, the map as built: the
+// server sends no cells), and the pieces clients draw (the invisible ones
+// only collide, so they stay here). Done once per map, when it loads.
 func encodeMap(name string, c *sim.Content) (json.RawMessage, error) {
 	pieces := make([][5]int32, 0, len(c.Pieces))
 	for _, p := range c.Pieces {
@@ -112,20 +113,25 @@ func encodeMap(name string, c *sim.Content) (json.RawMessage, error) {
 		turns := int32(p.Heading / physics.QuarterTurn) // pieces face exact quarter turns: 0 north to 3 west
 		pieces = append(pieces, [5]int32{int32(p.Prefab), millimetres(p.Pos.X), millimetres(p.Pos.Y), millimetres(p.Pos.Z), turns})
 	}
-	var walls [][5]int32
-	for _, w := range c.Level.WallRuns() {
-		height := int32(w.HeightMM) // a map is at most 1 km a side, and a wall 100 m high: an int32 holds them
-		if w.Endless {
-			height = 0
+	// A map is at most 1 km a side and its solids reach 1 km up: an int32
+	// holds every millimetre of it.
+	drawn := c.Level.Drawn()
+	solids := make([]protocol.Solid, 0, len(drawn))
+	for _, s := range drawn {
+		ps := protocol.Solid{Look: s.Look, Faces: s.Faces}
+		if b := s.Box; b != nil {
+			ps.Box = &[6]int32{int32(b.WestMM), int32(b.EastMM), int32(b.SouthMM), int32(b.NorthMM), int32(b.BottomMM), int32(b.TopMM)}
 		}
-		walls = append(walls, [5]int32{int32(w.X1MM), int32(w.Y1MM), int32(w.X2MM), int32(w.Y2MM), height})
+		for _, k := range s.Corners {
+			ps.Corners = append(ps.Corners, [3]int32{int32(k[0]), int32(k[1]), int32(k[2])})
+		}
+		solids = append(solids, ps)
 	}
+	b := c.Level.Bounds()
 	return json.Marshal(protocol.Map{
 		Name:   name,
-		CellMM: c.Level.CellMM(),
-		Floor:  c.Level.Rows(),
-		Levels: c.Level.LevelRows(),
-		Walls:  walls,
+		Bounds: [4]int32{int32(b.WestMM), int32(b.EastMM), int32(b.SouthMM), int32(b.NorthMM)},
+		Solids: solids,
 		Pieces: pieces,
 	})
 }

@@ -15,18 +15,21 @@ package main
 //	X-Game-Server-Key: {GAME_SERVER_API_KEY}
 //	If-None-Match: "realm1-map7-rev3"      (from the second request on)
 //
-// exodustWeb (InternalMapsController; "document" is MapDocument.cs, each
-// prefab's "document" PrefabDocument.cs; content.go reads them) answers:
+// exodustWeb (InternalMapsController; "map" is the map built by
+// MapBuilder.cs, BuiltMap.cs, each prefab's "document" PrefabDocument.cs;
+// content.go reads them) answers:
 //
 //	200 + ETag: "realm1-map7-rev3-prefabs0a1b2c3d4e5f6a7b"
 //	    {"id":7,"name":"Arena","revision":3,
-//	     "document":{"schemaVersion":3,"cellSizeMm":5000,"width":3,"depth":2,
-//	                 "floor":["##.",".##"],"levels":["040","000"],"maxPlayers":100,
-//	                 "walls":[{"x1":-7.5,"y1":0,"x2":-2.5,"y2":0,"height":1.5,"endless":false}],
-//	                 "areas":[{"name":"exit","kind":"goal","shape":"circle","x":5,"y":-2.5,"radius":2}],
-//	                 "spawns":[{"x":-5,"y":2.5,"heading":180}],
-//	                 "entities":[{"prefab":"garden-chair","x":5,"y":-2.5,"z":0,"heading":180}],
-//	                 "pieces":[{"prefab":"stone-block","x":-5,"y":2.5,"z":0,"heading":90}]},
+//	     "map":{"schemaVersion":1,"bounds":{"west":-7.5,"east":7.5,"south":-5,"north":5},
+//	            "maxPlayers":100,
+//	            "solids":[{"look":"ground","box":[-7.5,2.5,0,5,-0.05,1]},
+//	                      {"box":[-7.55,2.55,5,5.05,-11,1001]},
+//	                      {"look":"edge","collides":false,"box":[-7.55,2.55,5,5.05,-0.05,1.5]}, ...],
+//	            "areas":[{"name":"exit","kind":"goal","shape":"circle","x":5,"y":-2.5,"radius":2}],
+//	            "spawns":[{"x":-5,"y":2.5,"z":1,"heading":180}],
+//	            "entities":[{"prefab":"garden-chair","x":5,"y":-2.5,"z":0,"heading":180}],
+//	            "pieces":[{"prefab":"stone-block","x":-5,"y":2.5,"z":1,"heading":90}]},
 //	     "prefabs":[{"name":"character","revision":1,"document":{...}},
 //	                {"name":"garden-chair","revision":4,"document":{...}},
 //	                {"name":"stone-block","revision":2,"document":{...}}]}
@@ -78,7 +81,7 @@ type worldMapResponse struct {
 	ID       int           `json:"id"`
 	Name     string        `json:"name"`
 	Revision int           `json:"revision"`
-	Document mapDocument   `json:"document"`
+	Map      *builtMap     `json:"map"` // nil: an exodustWeb from before 2026-12-15, which sent the editor's document
 	Prefabs  []prefabEntry `json:"prefabs"`
 }
 
@@ -203,7 +206,7 @@ func nextMap(current, fetched playedMap, unchanged bool, err error) (next played
 // fetch asks exodustWeb for the realm's world map. With etag set, exodustWeb
 // answers 304 if the map is still that version, and fetch reports unchanged.
 // The answer is checked like any input from outside: the right status, the
-// right versions, settings in range, a grid that sim.NewLevel accepts, and
+// right versions, settings in range, solids that sim.NewLevel accepts, and
 // prefabs, spawn points and entities that sim.NewContent accepts.
 func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error) {
 	if !src.configured() {
@@ -240,10 +243,12 @@ func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error)
 	}
 
 	var answer worldMapResponse
-	// A 1 km map is about 40 KB of JSON, plus some 100 bytes per placed
-	// entity (1 MB for 10 000) and per piece (5 MB for 50 000); 16 MB is a
-	// generous ceiling that stops a broken answer from eating all the memory.
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&answer); err != nil {
+	// A solid is some 60 bytes of JSON (a box; a hull more), and a built map
+	// has a few thousand at most, though up to sim.MaxSolids (12 MB); then
+	// some 100 bytes per placed entity (1 MB for 10 000) and per piece (5 MB
+	// for 50 000). 32 MB is a generous ceiling that stops a broken answer from
+	// eating all the memory.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&answer); err != nil {
 		return playedMap{}, false, fmt.Errorf("reading the map: %w", err)
 	}
 	m, err = answer.toPlayedMap()
@@ -256,13 +261,13 @@ func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error)
 
 // toPlayedMap checks exodustWeb's answer and builds the map to play.
 func (a worldMapResponse) toPlayedMap() (playedMap, error) {
-	doc := a.Document
-	if doc.SchemaVersion < minMapSchemaVersion || doc.SchemaVersion > mapSchemaVersion {
-		return playedMap{}, fmt.Errorf("map %q has document version %d; this server reads versions %d to %d",
-			a.Name, doc.SchemaVersion, minMapSchemaVersion, mapSchemaVersion)
+	if a.Map == nil {
+		return playedMap{}, fmt.Errorf("map %q came without its built map: exodustWeb is older than this server (before 2026-12-15); update it", a.Name)
 	}
-	if len(doc.Floor) != doc.Depth || len(doc.Floor) == 0 || len(doc.Floor[0]) != doc.Width {
-		return playedMap{}, fmt.Errorf("map %q says it is %d x %d cells, but its floor isn't", a.Name, doc.Width, doc.Depth)
+	doc := *a.Map
+	if doc.SchemaVersion != builtMapSchemaVersion {
+		return playedMap{}, fmt.Errorf("map %q is built in version %d; this server reads version %d",
+			a.Name, doc.SchemaVersion, builtMapSchemaVersion)
 	}
 
 	maxPlayers := defaultMaxPlayers

@@ -36,6 +36,10 @@
 >   (Sergio chose the layered grid that day, on Claude's options in `../MAPS.md`); then, in 2.12,
 >   the two landings and the brace (known bug 21: Sergio asked for both, Classic being Claude's
 >   proposal and Dynamic, with the brace, his; written by Claude, the numbers Claude's defaults).
+> - Edited by Claude on 2026-12-15: in 2.13, what comes next, after Sergio's decision that the map's
+>   grid stays in its editor (the built map, `../MAPS.md`); later that day, once Sergio chose convex
+>   solids first, 2.13 as built (solids, hulls and the sweep along the step; the ground's height
+>   gone) and the M3 and M8 rows. Written by Claude, its numbers Claude's defaults.
 
 What the server simulates, in what order to build it, what it costs, and what we skip.
 Lives with the engine it describes, Isaac, in `exodust-server/physics`; the game-specific parts
@@ -135,12 +139,12 @@ evening or two, **M** a weekend, **L** a week or more. Since 2026-12-04 Claude w
 | M0 | Math library | Q16 type, `Mul`/`Div` with symmetric rounding, `isqrt`, vec3, length, normalize; Q30 unit vectors, `uint32` angles, interpolated sin/cos table | +v and −v both decay to 0 under damping; `isqrt` exact on 2M random values; a point 500 m away along any heading lands within 0.1 mm of the float64 answer | M | 2 | Written 2026-12-04 (Claude); tests not run yet |
 | M1 | Motion | Integration, gravity (a switch plus a scale per body), damping, speed caps | 10 m drop ≈ 43 ticks; 10 000 ticks with the same inputs give the same state hash on Windows and Linux | S | 4 | Written 2026-12-04 (Claude); tests not run yet |
 | M2 | Ground and the committed jump | Grounded state, standing on bodies and pieces, the committed jump (2.12), its launch speed solved on the engine's own steps; the heightmap moved to M8 | Jump height within 1 mm of what was asked; no control in the air; a run-up carries through the jump | M | 12 (Sergio, 2026-12-10: before M6, for a video) | Written 2026-12-10 (Claude); tests not run yet; standing on pieces and props is the solver's, not tested on its own yet |
-| M3 | Collisions | Hashed grid on X/Y, the map's walls through `StaticWorld`, capsule/box/sphere narrowphase, contact solver (restitution, friction, position correction) | Heavier capsule pushes lighter one in proportion to mass; 264-character crowd at rest jitters < 1 cm | L | 4 | Written 2026-12-04 (Claude); tests not run yet |
+| M3 | Collisions | Hashed grid on X/Y, the map's solids through `StaticWorld` (boxes, and since 2026-12-15 convex hulls at any angle, with a sweep that slides along their faces), capsule/box/sphere narrowphase, contact solver (restitution, friction, position correction) | Heavier capsule pushes lighter one in proportion to mass; 264-character crowd at rest jitters < 1 cm; no tunnelling through a slanted face, and sliding along it | L | 4 | Written 2026-12-04 (Claude), hulls 2026-12-15; tests not run yet |
 | M4 | Character movement | Accelerate toward target, air control, input cap vs external cap | A 20 m/s knockback survives holding "forward" | M | 5 | Written 2026-12-04 (Claude); tests not run yet |
 | M5 | Collision rules | Layers and masks (World in every mask), the pair filter hook; the ghost and immunity filter itself lives in `sim` | Ghost pair passes through each other both ways; immunity ends at exactly kill tick + 60; no data can take World out of a mask | S | 4 | Hook and layers written 2026-12-04 (Claude), tests not run yet; the ghost rule itself comes later |
 | M6 | Attacks | Beam raycast with grid traversal, swept projectiles, first hit | A 300 m/s projectile never passes through a capsule; a beam hits the nearer of two aligned capsules | M | later | TODO |
 | M7 | Impact damage | Δv-based damage, fall damage, wall slam, kill attribution | 3 m fall = 0 damage, 10 m fall > 0; resting contact = 0 | S | later | TODO |
-| M8 | Static world | Heightmap, static boxes beyond the map's grid walls, slopes, steps, ground snapping | Walk up 0.3 m steps; can't walk up > 45°; no "flying off" downhill | L | later | TODO |
+| M8 | Static world | Slopes (hull floors: ramps), steps, ground snapping; terrain heights as a kind of shape of their own | Walk up 0.3 m steps; can't walk up > 45°; no "flying off" downhill | L | after the built map's step 4 (`../MAPS.md`) | TODO |
 | M9 | Volumes | Drag zones (foliage, mud, water), optional buoyancy | Body inside a zone reaches the zone's terminal speed | S | later | TODO |
 | M10 | Performance pass | Early-outs, sleeping, profiling | Brawl tick < 2 ms on the target VPS | M | later | TODO |
 | — | Later | Rotation for props, springs/tethers, wind zones with cone shelters, moving platforms | — | — | — | — |
@@ -465,25 +469,37 @@ against static boxes.
   come from the map's floor and carry a wall type; special walls (doors, destructible, one-way) are
   entities; the world edge is not a wall but a rule of the instance in `sim` that nothing can switch
   off (`../ARCHITECTURE.md` section 7).
-- Today the static world is the map's grid walls, kept per 5 m cell, and its floor (`sim/world.go`).
-  `physics` reaches them through the `StaticWorld` interface (`../ARCHITECTURE.md` section 9).
-  The grid walls are the map's edges and have no end (Sergio, 2026-12-11, known bug 2): they reach
-  from below the world edge's floor to above its ceiling, so nothing jumps, climbs or is pushed over
-  them. Until then they were 0.5 m high, and the 1 m jump cleared them.
-- Map documents version 3 (`../MAPS.md`: the layered grid, Sergio's choice of 2026-12-11) adds two
-  kinds of box to the static world, with no change to the engine: a raised cell is a solid block
-  from the ground plane up to its level (its top is ground, its sides are cliffs), and a wall run
-  is a 5 cm box along a line of the grid, rising its height above the higher floor beside it, or
-  endless. Next: a wall along a 45° line, with a sweep that slides along it, and then slopes and
-  steps (M8).
+- Since 2026-12-15 the static world is the built map's solids (`../MAPS.md`, "The built map":
+  Sergio's decision that the map editor's grid stays in the editor, and his choice of convex
+  solids first): floors, walls, cliffs and wall runs, each a box square to the axes or a hull, a
+  convex shape at any angle given by its corners and faces (`solid.go`). `physics` reaches them
+  through the `StaticWorld` interface (`../ARCHITECTURE.md` section 9); sim keeps them, with the
+  pieces' boxes, in an index of 4 m cells. Until that day it was the map's grid walls, kept per
+  5 m cell, and a height for the ground under each point.
+- The map's edges have no end (Sergio, 2026-12-11, known bug 2): they reach from below the world
+  edge's floor to above its ceiling, so nothing jumps, climbs or is pushed over them. Until then
+  they were 0.5 m high, and the 1 m jump cleared them. A raised floor is a slab whose sides are
+  cliffs, and a wall run a 5 cm box rising its height above the higher floor beside it, or endless
+  (map documents version 3, the layered grid of 2026-12-11).
+- Hulls, and the sweep along the step (`sweep.go`, `slideHull`): whether a body's box touches a
+  hull is told by the separating axis test, along the box's three axes, the hull's faces and the
+  crosses of its edges with the axes, all worked out when the map loads. Near a hull a body moves
+  straight along its step to the first face, loses the part of what is left that goes into it, and
+  slides on, up to 4 faces a step, as the characters of Quake and Unreal do. Faces square to the
+  axes stay exact; a body stops 8 raw units (0.12 mm) short of the others, so rounding never sinks
+  it into one, and what is left of its step after one points that much away. Every map so far is
+  boxes only, and wherever only boxes are near the sweep along the axes below does the job, as
+  before. Next: half cells and ramps as hulls (`../MAPS.md`, step 4), then slopes and steps (M8).
 - Walls stop bodies by an exact sweep, axis by axis, of each body's square footprint (its
   `Bounds`): no speed tunnels through a wall, and bodies slide across the joints between wall
   pieces without catching. Against walls a capsule is square, so it stops flush at an outside
   corner instead of rounding it (Claude's option A, chosen by Sergio on 2026-12-04; the other
   option, round capsules against walls too, brings "ghost" bumps at those joints).
-- The floor is a flat plane at z = 0 under the floor cells, with no seams for bodies to trip on;
-  empty cells have none, and what falls in is brought back by the world edge rule (Claude's option
-  A, chosen by Sergio on 2026-12-04). Heights, slopes and steps come with M2 and M8.
+- The floor was a flat plane at z = 0 under the floor cells, with no seams for bodies to trip on;
+  empty cells had none, and what fell in was brought back by the world edge rule (Claude's option
+  A, chosen by Sergio on 2026-12-04). Since 2026-12-15 floors are solids, slabs the map's builder
+  merges from cells of one level: slabs that only touch leave no seam to trip on either, by the
+  same exact sweep. Slopes and steps come with M8.
 - Entities that don't move (props, like the garden chair) are Static bodies, not part of the
   static world: they collide by contacts, like everything else that is an entity.
 
