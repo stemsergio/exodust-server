@@ -39,7 +39,8 @@
 > - Edited by Claude on 2026-12-15: in 2.13, what comes next, after Sergio's decision that the map's
 >   grid stays in its editor (the built map, `../MAPS.md`); later that day, once Sergio chose convex
 >   solids first, 2.13 as built (solids, hulls and the sweep along the step; the ground's height
->   gone) and the M3 and M8 rows. Written by Claude, its numbers Claude's defaults.
+>   gone) and the M3 and M8 rows. Written by Claude, its numbers Claude's defaults. Then, in 2.13,
+>   half cells played as hulls (Sergio: go on with the diagonals).
 
 What the server simulates, in what order to build it, what it costs, and what we skip.
 Lives with the engine it describes, Isaac, in `exodust-server/physics`; the game-specific parts
@@ -487,9 +488,10 @@ against static boxes.
   straight along its step to the first face, loses the part of what is left that goes into it, and
   slides on, up to 4 faces a step, as the characters of Quake and Unreal do. Faces square to the
   axes stay exact; a body stops 8 raw units (0.12 mm) short of the others, so rounding never sinks
-  it into one, and what is left of its step after one points that much away. Every map so far is
-  boxes only, and wherever only boxes are near the sweep along the axes below does the job, as
-  before. Next: half cells and ramps as hulls (`../MAPS.md`, step 4), then slopes and steps (M8).
+  it into one, and what is left of its step after one points that much away. Wherever only boxes
+  are near, the sweep along the axes below does the job, as before. Since 2026-12-15 the map's
+  half cells are hulls (their triangles of floor and the walls along their cuts, `../MAPS.md` step
+  4); next, ramps, with slopes and steps (M8).
 - Walls stop bodies by an exact sweep, axis by axis, of each body's square footprint (its
   `Bounds`): no speed tunnels through a wall, and bodies slide across the joints between wall
   pieces without catching. Against walls a capsule is square, so it stops flush at an outside

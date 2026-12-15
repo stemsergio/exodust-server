@@ -28,7 +28,8 @@
 >   decision that the grid stays in the map editor (the built map) in section 5 and the decision
 >   log; Claude's review of the code against it, and the options, in `MAPS.md`. Later that day,
 >   once Sergio chose convex solids first, the built map as written in sections 2, 5, 7, 9 and 11,
->   a row of the decision log and its defaults in section 13.
+>   a row of the decision log and its defaults in section 13; then half cells (Sergio: go on with
+>   the diagonals) in section 5 and their defaults in section 13.
 > - Decisions: each section says who proposed what and who decided it; section 13 lists them all
 >   with dates. Since 2026-12-04 Sergio is the architect and chooses; Claude proposes options with
 >   pros, cons and a recommendation, and writes the code.
@@ -214,8 +215,10 @@ works; tests not run yet) all of the above but the wall types:
   not run yet): each cell's level, wall runs and areas, described in `MAPS.md`. The map editor has a
   Height brush and sections to draw walls and areas; the server plays raised cells as solid blocks
   and wall runs as boxes, with today's physics (section 7); the browser draws them (protocol v8,
-  section 11). Diagonal half cells and ramps are part of the format, refused until physics plays
-  them. Sergio decided on 2026-12-15 that the grid stays in the editor, and the game plays the map
+  section 11). Diagonal half cells and ramps are part of the format; half cells are played since
+  2026-12-15 (written by Claude, not run yet: triangles of floor, endless walls along their cuts,
+  `MAPS.md`), ramps refused until the game plays them. Sergio decided on 2026-12-15 that the grid
+  stays in the editor, and the game plays the map
   built into one piece of world geometry: written by Claude the same day on convex solids, Sergio's
   choice (not run yet). exodustWeb's `Models/BuiltMap.cs` builds a map when the game server asks
   for it; the server plays its solids (section 7) and the browser draws them (protocol v10,
@@ -867,3 +870,15 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
   - The browser: one mesh per look, a floor texture with a line every metre in world coordinates
     (it was one tile per cell), and the floor under a Character is the highest floor top at or
     below its feet, 5 cm of slack.
+- Half cells (2026-12-15, written by Claude when Sergio said to go on with the diagonals; not run
+  yet):
+  - Paint puts down the shape the Floor section chooses, or the keys 5 (whole), 7, 9, 1 and 3 (a
+    half, by the corner it keeps, as on a numpad); a chosen cell's properties change its shape.
+    Erase and Height work on them as on whole cells; a half cell counts half a cell of floor.
+  - The wall along a cut is 7 cm along the sides of the empty half (5 cm across the cut), so its
+    corners are whole millimetres. A neighbour's wall beside an empty half is cut along the
+    diagonal; cuts lined up corner to corner make one wall unless floor beyond their shared
+    corner reaches it. Where a cut meets a straight wall the kerbs may leave a notch of a few
+    centimetres: only a look, since bodies never get near it.
+  - A half cell's spawn point, for a map without any, is the middle of the circle that fits in it.
+    A point on a cut counts as on the floor.

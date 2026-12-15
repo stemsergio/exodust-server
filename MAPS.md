@@ -10,7 +10,9 @@
 > editor's alone and the game plays a built map ("The built map" below); Claude reviewed the code
 > against it, wrote the findings and the options there, and reordered the steps. Later that day
 > Sergio chose convex solids first ("sólidos primero"), and Claude built step 3 and rewrote "The
-> built map" as its description; the review stays, as the reason for it.
+> built map" as its description; the review stays, as the reason for it. Then Sergio said to go on
+> with the diagonals, and Claude built half cells (step 4's first part: the editor, the builder,
+> the documents' check), its smaller choices Claude's.
 
 ## Where it stands
 
@@ -19,7 +21,8 @@
 | 1. The format in exodustWeb and the Go server: levels, cliffs, wall runs, areas, played with today's physics | written 2026-12-11 (Claude); go vet; Go tests written, not run |
 | 2. The editor's tools for them, and the browser drawing them (protocol version 8) | written 2026-12-11 (Claude); JS parses, and the editor and `level.js` passed throwaway checks in Node with a fake page; exodustWeb not built, not run in a browser |
 | 3. The built map (Sergio, 2026-12-15, below): the server and the browser get one piece of world geometry built from the document, and physics shapes at any angle with a sweep that slides along them | written 2026-12-15 (Claude), on convex solids (Sergio's choice); go vet, JS parses, and `level.js` and a port of the builder to Node passed throwaway checks (the builder makes exactly the server's built-in Z, and 300 random grids keep their floors, walls, kerbs and corners right); Go tests written, not run; exodustWeb not built (`BuiltMap.cs` is untried), not run in a browser |
-| 4. Diagonal half cells, ramps and pieces at any heading, as the editor's tools and the builder's hulls; steps the controller walks up (physics M8, known bug 13) | next |
+| 4. Diagonal half cells, as the editor's tools and the builder's hulls | written 2026-12-15 (Claude); JS parses, and a port of the builder to Node passed throwaway checks (7 500 random grids with half cells and levels: no wall over any floor, every edge and cut walled, kerbs, closed convex hulls, spawn points on their floor; it caught a joined cut cutting 7 cm into a neighbour's floor, fixed); Go tests written, not run; exodustWeb not built, not run in a browser |
+| 5. Ramps, and steps the controller walks up (physics M8, known bug 13); pieces at any heading | next |
 
 ## The built map (Sergio, 2026-12-15)
 
@@ -82,7 +85,14 @@ world later, and the editor keeps its grid.
   along each line, each an endless wall that isn't drawn and a kerb 0.5 m high that doesn't
   collide, a run along X reaching 5 cm past an outside corner to close it; wall runs, as fences or
   endless walls with their kerbs; and, for a map without spawn points, one in the middle of every
-  floor cell. Only boxes so far: half cells and ramps (step 4) will be hulls.
+  floor cell (on a half cell, the middle of the circle that fits in it).
+- **Half cells** (since 2026-12-15): a triangular slab, and along the cut an endless wall with its
+  kerb, inside the empty half, 7 cm along its sides (5 cm across the cut), all hulls. A half cell's
+  floor runs along the two sides that meet at its square corner: a neighbour's wall facing one of
+  its other two sides keeps out of its floor, cut along the diagonal. Cuts that line up corner to
+  corner, of one shape and level, make one wall, unless the floor of the cell beyond their shared
+  corner, on the empty side, reaches it (the wall would cut into it there). Ramps (step 5) will be
+  hulls too.
 - **Things**: spawn points, entities and pieces with every height as it is, from the ground plane;
   areas as the editor wrote them.
 - **The server** (`cmd/server/content.go` reads it, `sim/world.go` checks it) keeps the solids that
@@ -128,10 +138,13 @@ else (stairs, rocks, houses, odd angles) stays pieces.
 - **Heights of things**: an entity's or a piece's `z` is its height above the floor under it, as the
   docs always said: on a raised cell, above its level. Spawn points stand on the floor under them.
   The builder turns both into heights from the ground plane.
-- **Coming in step 4**, part of version 3 but refused until the builder makes them: half cells
-  cut along a diagonal, named by the corner that keeps the floor in the numpad's directions (`7`
-  north-west, `9` north-east, `1` south-west, `3` south-east), and ramps, by the side they rise
-  towards (`8` north, `6` east, `2` south, `4` west).
+- **Half cells** (since 2026-12-15): cut along a diagonal, named by the corner that keeps the
+  floor in the numpad's directions (`7` north-west, `9` north-east, `1` south-west, `3`
+  south-east). The editor's Paint brush puts down the shape the Floor section (or the keys 5, 7, 9,
+  1 and 3) chooses; a chosen cell's shape can be changed in its properties. A half cell has a
+  level like any other.
+- **Coming in step 5**, part of version 3 but refused until the game plays them: ramps, by the side
+  they rise towards (`8` north, `6` east, `2` south, `4` west).
 - **Version 2 maps** read as version 3 with every cell at level 0 and no walls or areas.
 
 Where each part lives: exodustWeb's `Models/MapDocument.cs` and `MapRules.cs` (the document and its
