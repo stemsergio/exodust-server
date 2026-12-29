@@ -31,6 +31,14 @@
 
 Runs one realm. Wraps `sim`; the overview is at the top of `main.go`.
 
+Since 2026-12-28 (plan step 22, `../../GAMEPLAY.md`; written by Claude on Sergio's choices that
+day): `characters.go` reads the character a token names (its sheet, its saved state); `saver.go`
+saves: results journaled on disk every tick (`JOURNAL_DIR`), then sent to exodustWeb and applied
+once, with play sessions; `realm.go` opens copies of the maps players travel to, by the map's kind,
+and sends each connecting tab where its Character is, was saved, or travelled to; instances save
+every character every 10 s and whenever it leaves, travels or the instance closes; Ctrl+C saves
+everyone before the server stops.
+
 - `accounts.go`: player numbers and "one tab per player", server-wide (a mutex; no world state).
 - `realm.go`: the realm's open-world instance, and swapping it when its map changes
   (new instance first, then the old one closes with code 4001).

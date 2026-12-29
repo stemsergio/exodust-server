@@ -86,7 +86,7 @@ func axis(plus, minus bool) int {
 // key, Ctrl or C) to brake hard from a throw. Sergio's idea for the brace is
 // that it costs some health; there is no health yet (known bug 19), so it
 // costs nothing for now.
-func steer(s *State) {
+func steer(c *Content, s *State) {
 	for r := range s.controls.rows {
 		ctl := &s.controls.rows[r]
 		i := s.controls.owners[r]
@@ -100,6 +100,13 @@ func steer(s *State) {
 		tr := &s.transforms.rows[rows[transformKind]]
 
 		mover.Braking = false // until bracing below says otherwise; never in the air
+		// Dead or stunned (since 2026-12-28): no legs and no will; on the ground it slows to a stop.
+		if id := makeID(i, s.slots[i].gen); s.isDead(id) || s.hasStatus(c, id, c.stunned) {
+			if mover.Grounded && !mover.Airborne {
+				body.Vel = physics.Walk(body.Vel, physics.Dir3{}, mover.Walk, true)
+			}
+			continue
+		}
 		landed := false
 		if mover.Airborne {
 			if !mover.Grounded {
@@ -241,6 +248,7 @@ func move(c *Content, s *State) {
 	}
 
 	contacts := s.scratch.space.Step(bodies, c.static, physicsConfig, nil) // no pair rules yet: the ghost rule comes later
+	s.scratch.contacts = contacts                                          // for phase 4 (events.go): the zones' overlaps
 
 	for k := range bodies {
 		rows := s.slots[owners[k]].rows

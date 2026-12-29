@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"exodust/server/physics"
 )
@@ -68,7 +70,32 @@ type PrefabSpec struct {
 	Control  bool // a player or a brain drives its entities
 	Visual   *VisualSpec
 	Mover    *MoverSpec
+
+	// Since 2026-12-28 (plan step 22): E reaches its entities, and the
+	// scripts they have unless a map gives one its own (scripts.go); its
+	// stats' bases, in thousandths, by stat name (stats.go); its loot table
+	// (loot.go).
+	Interactable *InteractableSpec
+	Scripts      []ScriptSpec
+	Stats        map[string]int64
+	Loot         *LootSpec
 }
+
+// InteractableSpec is how E reaches a prefab's entities: what players read
+// ("Open", "Enter": 1 to 32 characters) and how far, origin to origin (0: the
+// default, 2 m).
+type InteractableSpec struct {
+	Prompt  string
+	ReachMM int64
+	Enabled bool
+}
+
+// maxPromptLength and maxInteractMM: the limits of an InteractableSpec
+// (exodustWeb's PrefabRules has the same ones).
+const (
+	maxPromptLength = 32
+	maxInteractMM   = 20_000
+)
 
 // BodySpec is how its entities move.
 type BodySpec struct {
@@ -151,6 +178,12 @@ type PlacementSpec struct {
 	// Overrides of its prefab's switches; nil: as the prefab says. One for a
 	// component the prefab doesn't have changes nothing.
 	Visible, Active, Gravity *bool
+	Interactable             *bool // since 2026-12-28
+
+	// Its own scripts (since 2026-12-28): with HasScripts, these replace its
+	// prefab's (an empty list: none at all).
+	HasScripts bool
+	Scripts    []ScriptSpec
 }
 
 // PieceSpec is a piece a map places (pieces.go): a prefab that can be one,
@@ -180,6 +213,12 @@ type ContentSpec struct {
 	Placed  []PlacementSpec
 	Pieces  []PieceSpec
 	Areas   []AreaSpec
+	MapID   int64 // exodustWeb's id of this map (0: the built-in Z): a travel to it is a teleport
+
+	// The game maker's stats, effects and items (since 2026-12-28, plan step 22).
+	Stats   []StatSpec
+	Effects []EffectSpec
+	Items   []ItemSpec
 }
 
 // NewContent checks spec and builds the Content it describes. Anything wrong
@@ -195,9 +234,29 @@ func NewContent(spec ContentSpec) (*Content, error) {
 		return nil, fmt.Errorf("%d prefabs; at most %d", len(spec.Prefabs), MaxPrefabs)
 	}
 	specs := slices.Clone(spec.Prefabs)
+	// A game whose stats have HP has deaths, and a death can leave gold on the ground: a bag,
+	// the built-in prefab loot-bag (since 2026-12-28, loot.go), unless the game maker made its own.
+	hasHP := slices.ContainsFunc(spec.Stats, func(s StatSpec) bool { return s.Name == "hp" })
+	if hasHP && !slices.ContainsFunc(specs, func(p PrefabSpec) bool { return p.Name == lootBagPrefab }) {
+		specs = append(specs, PrefabSpec{
+			Name:         lootBagPrefab,
+			Visual:       &VisualSpec{Model: lootBagPrefab, Visible: true},
+			Interactable: &InteractableSpec{Prompt: "Loot", Enabled: true},
+		})
+	}
 	slices.SortFunc(specs, func(a, b PrefabSpec) int { return strings.Compare(a.Name, b.Name) })
 
-	c := &Content{Level: lv, Prefabs: make([]Prefab, 0, len(specs))}
+	c := &Content{Level: lv, Prefabs: make([]Prefab, 0, len(specs)), MapID: spec.MapID}
+	// The game maker's lists first: prefabs, effects and scripts name them.
+	if err := c.addStats(spec.Stats); err != nil {
+		return nil, err
+	}
+	if err := c.addEffects(spec.Effects); err != nil {
+		return nil, err
+	}
+	if err := c.addItems(spec.Items); err != nil {
+		return nil, err
+	}
 	ids := make(map[string]PrefabID, len(specs)) // only looked up, never walked
 	for i, ps := range specs {
 		if _, taken := ids[ps.Name]; taken {
@@ -209,6 +268,26 @@ func NewContent(spec ContentSpec) (*Content, error) {
 		}
 		c.Prefabs = append(c.Prefabs, p)
 		ids[ps.Name] = PrefabID(i + 1)
+	}
+
+	// Each prefab's stats and loot table (since 2026-12-28), now that the lists are known.
+	for i, ps := range specs {
+		p := &c.Prefabs[i]
+		if hasHP || len(ps.Stats) > 0 {
+			stats, err := c.prefabStats(ps.Name, ps.Stats, ps.Control, p.Body)
+			if err != nil {
+				return nil, err
+			}
+			p.Stats = stats
+		}
+		loot, err := c.lootTable(ps.Name, ps.Loot)
+		if err != nil {
+			return nil, err
+		}
+		p.Loot = loot
+	}
+	if id, ok := ids[lootBagPrefab]; ok && hasHP {
+		c.lootBag = id
 	}
 
 	player, ok := ids[PlayerPrefab]
@@ -231,6 +310,33 @@ func NewContent(spec ContentSpec) (*Content, error) {
 	}
 	if err := c.addAreas(spec.Areas); err != nil {
 		return nil, err
+	}
+	// Scripts last (since 2026-12-28): a travel to this map arrives in one of
+	// its areas, which must be known by then. In the prefabs' order, then the
+	// placements', then the areas'.
+	for i, ps := range specs {
+		scripts, err := c.compileScripts(fmt.Sprintf("prefab %q", ps.Name), ps.Scripts, false)
+		if err != nil {
+			return nil, err
+		}
+		c.Prefabs[i].Scripts = scripts
+	}
+	for i, ps := range spec.Placed {
+		if !ps.HasScripts {
+			continue
+		}
+		scripts, err := c.compileScripts(fmt.Sprintf("entity %d (%s)", i+1, ps.Prefab), ps.Scripts, false)
+		if err != nil {
+			return nil, err
+		}
+		c.Placed[i].OwnScripts, c.Placed[i].Scripts = true, scripts
+	}
+	for i, as := range spec.Areas {
+		scripts, err := c.compileScripts(fmt.Sprintf("area %d (%s)", i+1, as.Name), as.Scripts, true)
+		if err != nil {
+			return nil, err
+		}
+		c.Areas[i].Scripts = scripts
 	}
 	return c, nil
 }
@@ -283,12 +389,13 @@ func (c *Content) addPlaced(placed []PlacementSpec, ids map[string]PrefabID) err
 			return fmt.Errorf("%s: %w", what, err)
 		}
 		c.Placed = append(c.Placed, Placement{
-			Prefab:  id,
-			Pos:     pos,
-			Heading: heading,
-			Visible: overrideOf(ps.Visible),
-			Active:  overrideOf(ps.Active),
-			Gravity: overrideOf(ps.Gravity),
+			Prefab:       id,
+			Pos:          pos,
+			Heading:      heading,
+			Visible:      overrideOf(ps.Visible),
+			Active:       overrideOf(ps.Active),
+			Gravity:      overrideOf(ps.Gravity),
+			Interactable: overrideOf(ps.Interactable),
 		})
 	}
 	return nil
@@ -359,6 +466,20 @@ func (ps PrefabSpec) build() (Prefab, error) {
 			return Prefab{}, fmt.Errorf("mover: %w", err)
 		}
 		p.Mover = &m
+	}
+	if it := ps.Interactable; it != nil {
+		if n := utf8.RuneCountInString(it.Prompt); n < 1 || n > maxPromptLength || strings.ContainsFunc(it.Prompt, unicode.IsControl) {
+			return Prefab{}, fmt.Errorf("interactable: its prompt is 1 to %d characters, on one line", maxPromptLength)
+		}
+		reach := it.ReachMM
+		if reach == 0 {
+			reach = interactReachMM
+		}
+		if reach < 0 || reach > maxInteractMM {
+			return Prefab{}, fmt.Errorf("interactable: its reach is 0 to %d mm, not %d", maxInteractMM, it.ReachMM)
+		}
+		p.Interactable = &Interactable{Reach: physics.FromMM(reach), Enabled: it.Enabled}
+		p.Prompt = it.Prompt
 	}
 
 	p.Piece = ps.canBePiece()

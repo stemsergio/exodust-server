@@ -59,6 +59,7 @@ import (
 	"strings"
 	"time"
 
+	"exodust/server/protocol"
 	"exodust/server/sim"
 )
 
@@ -76,6 +77,10 @@ const (
 // Different from "couldn't ask": that keeps the current map.
 var errNoWorldMap = errors.New("exodustWeb has no world map for this realm")
 
+// errNoSuchMap: exodustWeb answered, and has no map with that id (since
+// 2026-12-28: maps players travel to, GET /internal/maps/{id}).
+var errNoSuchMap = errors.New("exodustWeb has no such map")
+
 // worldMapResponse is exodustWeb's whole answer.
 type worldMapResponse struct {
 	ID       int           `json:"id"`
@@ -83,6 +88,18 @@ type worldMapResponse struct {
 	Revision int           `json:"revision"`
 	Map      *builtMap     `json:"map"` // nil: an exodustWeb from before 2026-12-15, which sent the editor's document
 	Prefabs  []prefabEntry `json:"prefabs"`
+
+	// Since 2026-12-28 (plan step 22): the map's kind ("story", "instance",
+	// "pvp", "world" or "custom": which copy of it a traveller lands in,
+	// realm.go) and the next story map after it (null: none), for scripts
+	// that travel to "next-story".
+	Kind      string `json:"kind"`
+	NextStory *int64 `json:"nextStory"`
+
+	// Since 2026-12-28 (plan step 22, parts 5 to 7): the game maker's stats, effects and items.
+	Stats   []gameplayEntry[statDoc]   `json:"stats"`
+	Effects []gameplayEntry[effectDoc] `json:"effects"`
+	Items   []gameplayEntry[itemDoc]   `json:"items"`
 }
 
 // playedMap is a map ready to play: its content (the level, the prefabs, the
@@ -97,6 +114,13 @@ type playedMap struct {
 	content    *sim.Content
 	brains     []placedBrain   // what drives its NPCs (brains.go); nil for the built-in Z
 	mapJSON    json.RawMessage // the welcome's "map", encoded once (protocol.go, encodeMap)
+	kind       string          // the map's kind (since 2026-12-28); "": the built-in Z
+	nextStory  int64           // the next story map's id; 0: none
+
+	// What players' screens read of the stats and items (since 2026-12-28): the welcome sends
+	// them, and the "you" messages name stats, statuses and items by these.
+	stats []protocol.StatInfo
+	items []protocol.ItemInfo
 }
 
 // sameVersion reports whether m and o play the same thing: the same map at
@@ -196,7 +220,7 @@ func nextMap(current, fetched playedMap, unchanged bool, err error) (next played
 	case fetched.sameVersion(current):
 		// The same version under a new label (a prefab this map doesn't use
 		// changed, say): nothing to reload.
-		current.etag = fetched.etag
+		current.etag, current.nextStory = fetched.etag, fetched.nextStory
 		return current, false
 	default:
 		return fetched, true
@@ -209,11 +233,22 @@ func nextMap(current, fetched playedMap, unchanged bool, err error) (next played
 // right versions, settings in range, solids that sim.NewLevel accepts, and
 // prefabs, spawn points and entities that sim.NewContent accepts.
 func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error) {
+	return src.fetchFrom(fmt.Sprintf("/internal/realms/%d/world-map", src.realmID), etag, errNoWorldMap)
+}
+
+// fetchMap asks exodustWeb for map id, the same way: a map players travel to
+// (since 2026-12-28, realm.go). An unknown id is errNoSuchMap.
+func (src mapSource) fetchMap(id int64, etag string) (m playedMap, unchanged bool, err error) {
+	return src.fetchFrom(fmt.Sprintf("/internal/maps/%d", id), etag, errNoSuchMap)
+}
+
+// fetchFrom asks exodustWeb for the map at path; notFound is the error for
+// its 404.
+func (src mapSource) fetchFrom(path, etag string, notFound error) (m playedMap, unchanged bool, err error) {
 	if !src.configured() {
 		return playedMap{}, false, errors.New("EXODUST_WEB_URL or GAME_SERVER_API_KEY is not set")
 	}
-	url := fmt.Sprintf("%s/internal/realms/%d/world-map", src.baseURL, src.realmID)
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	req, err := http.NewRequest(http.MethodGet, src.baseURL+path, nil)
 	if err != nil {
 		return playedMap{}, false, err
 	}
@@ -233,7 +268,7 @@ func (src mapSource) fetch(etag string) (m playedMap, unchanged bool, err error)
 	case http.StatusNotModified:
 		return playedMap{}, true, nil
 	case http.StatusNotFound:
-		return playedMap{}, false, errNoWorldMap
+		return playedMap{}, false, notFound
 	case http.StatusUnauthorized:
 		return playedMap{}, false, errors.New("exodustWeb refused the key: GAME_SERVER_API_KEY differs from its GameServer:ApiKey")
 	case http.StatusServiceUnavailable:
@@ -310,7 +345,7 @@ func (a worldMapResponse) toPlayedMap() (playedMap, error) {
 		prefabs = append(prefabs, fmt.Sprintf("%s@%d", p.Name, p.Revision))
 	}
 	slices.Sort(prefabs)
-	return playedMap{
+	m := playedMap{
 		id:         a.ID,
 		name:       a.Name,
 		revision:   a.Revision,
@@ -319,5 +354,28 @@ func (a worldMapResponse) toPlayedMap() (playedMap, error) {
 		content:    content,
 		brains:     brains,
 		mapJSON:    mapJSON,
-	}, nil
+		kind:       a.Kind,
+	}
+	if a.NextStory != nil {
+		m.nextStory = *a.NextStory
+	}
+	for _, s := range content.Stats { // in the content's order (by name): the "you" messages' order
+		for _, e := range a.Stats {
+			if e.Name == s.Name {
+				m.stats = append(m.stats, protocol.StatInfo{Name: e.Name, DisplayName: e.Document.DisplayName, Bar: e.Document.Kind == "bar", Shown: e.Document.Shown})
+			}
+		}
+	}
+	for _, it := range content.Items {
+		for _, e := range a.Items {
+			if e.Name == it.Name {
+				info := protocol.ItemInfo{Name: e.Name, DisplayName: e.Document.DisplayName, Rarity: e.Document.Rarity, MaxStack: int(e.Document.MaxStack)}
+				if e.Document.Model != nil {
+					info.Model = *e.Document.Model
+				}
+				m.items = append(m.items, info)
+			}
+		}
+	}
+	return m, nil
 }

@@ -6,8 +6,9 @@ package main
 // (../../protocol), which the browser and the load bot read too. Since
 // 2026-12-10 (the jump, plan step 12): protocol version 6; since 2026-12-11
 // (known bugs 3 and 4): version 7, the same messages with new meanings;
-// version 8 the map's levels and walls, version 9 the brace, and version 10
-// (2026-12-15) the map as built.
+// version 8 the map's levels and walls, version 9 the brace, version 10
+// (2026-12-15) the map as built, and version 11 (2026-12-28, plan step 22)
+// the interact key, prompts, and the travel and "try again" closing codes.
 
 import (
 	"encoding/json"
@@ -22,13 +23,15 @@ import (
 // The closing codes, as the WebSocket library wants them. What each one
 // means: package protocol.
 const (
-	closeReplaced   = websocket.StatusCode(protocol.CloseReplaced)   // the same account opened a newer tab
-	closeMapChanged = websocket.StatusCode(protocol.CloseMapChanged) // the realm's map changed; the browser reconnects
-	closeFull       = websocket.StatusCode(protocol.CloseFull)       // the instance has no room
-	closeOldVersion = websocket.StatusCode(protocol.CloseOldVersion) // the page is from before an update; it must reload
+	closeReplaced    = websocket.StatusCode(protocol.CloseReplaced)    // the same account opened a newer tab
+	closeMapChanged  = websocket.StatusCode(protocol.CloseMapChanged)  // the realm's map changed; the browser reconnects
+	closeFull        = websocket.StatusCode(protocol.CloseFull)        // the instance has no room
+	closeOldVersion  = websocket.StatusCode(protocol.CloseOldVersion)  // the page is from before an update; it must reload
+	closeTravel      = websocket.StatusCode(protocol.CloseTravel)      // its Character went to another map; the browser reconnects at once
+	closeUnavailable = websocket.StatusCode(protocol.CloseUnavailable) // its character can't be loaded now; the browser tries again soon
 )
 
-// keysOf packs an input's five booleans into sim's one-byte form, one bit per key.
+// keysOf packs an input's booleans into sim's Keys, one bit per key.
 func keysOf(in protocol.Input) sim.Keys {
 	var k sim.Keys
 	if in.Forward {
@@ -49,6 +52,9 @@ func keysOf(in protocol.Input) sim.Keys {
 	if in.Brace {
 		k |= sim.KeyBrace
 	}
+	if in.Interact {
+		k |= sim.KeyInteract
+	}
 	return k
 }
 
@@ -59,13 +65,15 @@ func keysOf(in protocol.Input) sim.Keys {
 // per map (encodeMap) keeps that off the tick. A test checks that clients
 // read it as a protocol.Welcome.
 type welcomeMessage struct {
-	V            int               `json:"v"`
-	Type         string            `json:"type"`
-	You          uint32            `json:"you"`
-	TickRate     int               `json:"tickRate"`
-	SnapshotRate int               `json:"snapshotRate"`
-	Map          json.RawMessage   `json:"map"`
-	Prefabs      []protocol.Prefab `json:"prefabs"`
+	V            int                 `json:"v"`
+	Type         string              `json:"type"`
+	You          uint32              `json:"you"`
+	TickRate     int                 `json:"tickRate"`
+	SnapshotRate int                 `json:"snapshotRate"`
+	Map          json.RawMessage     `json:"map"`
+	Prefabs      []protocol.Prefab   `json:"prefabs"`
+	Stats        []protocol.StatInfo `json:"stats"`
+	Items        []protocol.ItemInfo `json:"items"`
 }
 
 // encodeWelcome builds the welcome message for player id, playing map m.
@@ -87,6 +95,9 @@ func encodeWelcome(id sim.PlayerID, m playedMap) ([]byte, error) {
 		if p.Mover != nil && p.Mover.Landing.Style != sim.LandingClassic && p.Mover.Landing.Brace > 0 {
 			pf.Brace = true // phones show the Brace button
 		}
+		if p.Interactable != nil {
+			pf.Interact = &protocol.Interact{Prompt: p.Prompt, Reach: millimetres(p.Interactable.Reach)}
+		}
 		prefabs = append(prefabs, pf)
 	}
 	return json.Marshal(welcomeMessage{
@@ -97,8 +108,35 @@ func encodeWelcome(id sim.PlayerID, m playedMap) ([]byte, error) {
 		SnapshotRate: sim.TickRate / snapshotEvery,
 		Map:          mapJSON,
 		Prefabs:      prefabs,
+		Stats:        m.stats,
+		Items:        m.items,
 	})
 }
+
+// encodeYou builds the "you" message for a player's own screen (since protocol version 12): its
+// stats, statuses, bag and gold (sim.PlayerHUD), in the content's orders.
+func encodeYou(c *sim.Content, hud sim.PlayerHUD) ([]byte, error) {
+	msg := protocol.You{V: protocol.Version, Type: "you", Gold: hud.Bag.Gold, Bank: hud.Bag.Bank, WarTokens: hud.Bag.WarTokens, Dead: hud.Dead,
+		Values: []int64{}, Bars: []int64{}, Statuses: []string{}, Bag: [][3]int{}}
+	if hud.HasStats {
+		for i := range c.Stats {
+			msg.Values = append(msg.Values, thousandths(hud.Stats.Value[i]))
+			msg.Bars = append(msg.Bars, thousandths(hud.Stats.Bar[i]))
+		}
+	}
+	for _, status := range hud.Statuses {
+		msg.Statuses = append(msg.Statuses, c.Statuses[status-1])
+	}
+	for k, slot := range hud.Bag.Slots {
+		if slot.Item != 0 && slot.Count > 0 {
+			msg.Bag = append(msg.Bag, [3]int{k, int(slot.Item) - 1, int(slot.Count)})
+		}
+	}
+	return json.Marshal(msg)
+}
+
+// thousandths turns a fixed-point value into whole thousandths, rounding toward zero.
+func thousandths(f physics.Fixed) int64 { return int64(f) * 1000 / int64(physics.One) }
 
 // encodeMap encodes the welcome's "map" for map name, playing c: its bounds,
 // the solids clients draw (since protocol version 10, the map as built: the
@@ -149,6 +187,8 @@ func entityOf(v sim.EntityView) protocol.Entity {
 		Player:  uint32(v.Player),
 	}
 	switch {
+	case v.Dead:
+		e.State = protocol.StateDead
 	case v.Airborne:
 		e.State = protocol.StateAirborne
 	case v.Braking:

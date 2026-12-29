@@ -29,20 +29,26 @@ const MaxPlayersPerInstance = 1024
 // 1, 2, 3… as they first connect; the account's real id never enters sim.
 type PlayerID uint32
 
-// Keys is the set of keys a player holds, one bit each, in one byte: forward,
-// back, left and right, relative to where the player looks (W, S, A and D on
-// a keyboard), jump (Space) and brace (Ctrl or C, since 2026-12-11).
-// KeyForward|KeyRight (0b1001) means both are held.
-type Keys uint8
+// Keys is the set of keys a player holds, one bit each: forward, back, left
+// and right, relative to where the player looks (W, S, A and D on a
+// keyboard), jump (Space), brace (Ctrl or C, since 2026-12-11) and interact
+// (E, since 2026-12-28, plan step 22). KeyForward|KeyRight (0b1001) means both
+// are held. Two bytes since 2026-12-28: Shift, the four powers and the four
+// consumables (controls-powers-and-progression.md) fill the rest later.
+type Keys uint16
 
 const (
-	KeyForward Keys = 1 << iota // 0b000001
-	KeyBack                     // 0b000010
-	KeyLeft                     // 0b000100
-	KeyRight                    // 0b001000
-	KeyJump                     // 0b010000: an event, used once per press (buffer.go)
-	KeyBrace                    // 0b100000: held: plant the feet and brake hard (the Dynamic landing, move.go)
+	KeyForward  Keys = 1 << iota // 0b0000001
+	KeyBack                      // 0b0000010
+	KeyLeft                      // 0b0000100
+	KeyRight                     // 0b0001000
+	KeyJump                      // 0b0010000: an event, used once per press (buffer.go)
+	KeyBrace                     // 0b0100000: held: plant the feet and brake hard (the Dynamic landing, move.go)
+	KeyInteract                  // 0b1000000: an event: interact with what is in reach in front (events.go)
 )
+
+// keyBits is how many keys Keys can hold: one press stamp each (Control.LastPress).
+const keyBits = 16
 
 // ReconnectTicks is how long a disconnected Character waits for its player:
 // 60 s. After that it is removed, and the player starts over at a spawn point.
@@ -53,9 +59,10 @@ const ReconnectTicks = 60 * TickRate
 type InputKind uint8
 
 const (
-	Join  InputKind = iota + 1 // the player connected: give them their Character back, or a new one
-	Leave                      // the player's last connection closed: their Character waits for them
-	Hold                       // the driver (a player, or a brain) now holds exactly Keys, pressed Pressed, and looks along Yaw
+	Join    InputKind = iota + 1 // the player connected: give them their Character back, or a new one
+	Leave                        // the player's last connection closed: their Character waits for them
+	Hold                         // the driver (a player, or a brain) now holds exactly Keys, pressed Pressed, and looks along Yaw
+	Balance                      // since 2026-12-28: the factions' loot bonuses are now Bonus (factions.go)
 )
 
 // Input is one thing that happened between two ticks. Players and brains
@@ -70,6 +77,24 @@ type Input struct {
 	Keys    Keys          // Hold: the keys down now
 	Pressed Keys          // Hold: the keys that went down since the last tick, even if already released
 	Yaw     physics.Angle // Hold: where the driver looks, a compass heading: "forward" points there
+
+	// Join only, for a player who has no Character here yet (since
+	// 2026-12-28, plan step 22): the prefab its Character is made from, its
+	// species (0: Content.Character, the players' prefab), and, when Placed,
+	// where it appears instead of the next spawn point: where it was saved,
+	// or the area it travelled to.
+	Prefab PrefabID
+	Placed bool
+	At     Spawn
+
+	// Join, a player's run (since 2026-12-28): its bag, carried gold, bank and WarTokens (nil: an
+	// empty bag), and its faction (0: none; factions come later).
+	Bag     *BagContents
+	Faction uint8
+
+	// Balance (since 2026-12-28): each faction's bonus on gold and WarTokens taken as loot, from
+	// how many of each are online (FactionBonus); the server sends it when the numbers change.
+	Bonus *[MaxFactions]physics.Fixed
 }
 
 // Tick advances the world s by exactly one tick, in place, running the same
@@ -80,21 +105,34 @@ type Input struct {
 //     where its keys and its yaw ask, and turns it to face that way.
 //  3. Physics: the engine moves every body: gravity, the ground, the walls,
 //     and bodies pushing each other.
-//  4. Contacts -> game rules: none yet (damage comes with physics M7).
+//  4. Contacts -> game rules (since 2026-12-28, plan step 22, events.go and
+//     scripts.go): who entered or left each area and zone, who interacted
+//     with what, and the scripts those events set off. Damage comes later.
 //  5. World rules: the world edge (rules.go).
 //  6. Life cycle: Characters whose player didn't come back in time go.
+//
+// What happened this tick that the server must hear about (a player's
+// Character removed, a travel to another map) is in s.Events afterwards.
 //
 // The same content, state and inputs always give the same result. It changes
 // s, so only the instance's loop goroutine may call it; tests that need the
 // state from before take a Clone first.
 func Tick(c *Content, s *State, inputs []Input) {
 	s.Counter++
+	s.Events = s.Events[:0]
 	for _, in := range inputs {
 		apply(c, s, in)
 	}
-	steer(s)
+	steer(c, s)
 	move(c, s)
+	notice(c, s)
+	runScripts(c, s)
+	runLoot(c, s)
+	impacts(c, s)
+	tickEffects(c, s)
+	deaths(c, s)
 	worldEdge(c, s)
+	respawns(c, s)
 	expire(s)
 }
 
@@ -117,8 +155,20 @@ func apply(c *Content, s *State, in Input) {
 		// any, the middle of each floor cell, facing south), so players who
 		// join one after another don't start stacked on the same spot. They
 		// start facing the way the spawn point says, then face where they walk.
+		// A Join that says where (Placed: where it was saved, or where it
+		// travelled to; since 2026-12-28) puts it there instead; the server
+		// checked that it fits (Content.Fits).
 		spawn := c.Spawns[len(s.players)%len(c.Spawns)]
-		id = s.spawn(c, c.Character, spawn.Pos, spawn.Heading)
+		if in.Placed {
+			spawn = in.At
+		}
+		// Its species (since 2026-12-28): the prefab the player's character
+		// is made from, or the players' prefab.
+		prefab := c.Character
+		if in.Prefab != 0 && int(in.Prefab) <= len(c.Prefabs) {
+			prefab = in.Prefab
+		}
+		id = s.spawn(c, prefab, spawn.Pos, spawn.Heading)
 		ctl := component(s, &s.controls, controlKind, id)
 		if ctl == nil {
 			// No free slot, or a Character prefab nobody can drive: the
@@ -127,10 +177,17 @@ func apply(c *Content, s *State, in Input) {
 			return
 		}
 		ctl.Player = in.Player
+		ctl.Faction = in.Faction
 		if s.players == nil {
 			s.players = map[PlayerID]EntityID{}
 		}
 		s.players[in.Player] = id
+		// Its run's bag (since 2026-12-28): a player's Character carries one.
+		bag := BagContents{}
+		if in.Bag != nil {
+			bag = *in.Bag
+		}
+		s.addBag(id, bag)
 
 	case Leave:
 		if !found {
@@ -141,8 +198,13 @@ func apply(c *Content, s *State, in Input) {
 			// so it stops, and presses waiting in the buffer are dropped: a
 			// disconnected player can't act.
 			ctl.Held = 0
-			ctl.LastPress = [8]int64{}
+			ctl.LastPress = [keyBits]int64{}
 			ctl.DisconnectedAt = s.Counter
+		}
+
+	case Balance:
+		if in.Bonus != nil {
+			s.bonus = *in.Bonus
 		}
 
 	case Hold:
@@ -192,9 +254,22 @@ func expire(s *State) {
 		}
 	}
 	for _, id := range gone {
-		if ctl := component(s, &s.controls, controlKind, id); ctl != nil {
-			delete(s.players, ctl.Player)
-		}
-		s.despawn(id)
+		s.removeCharacter(id)
 	}
+}
+
+// removeCharacter takes a player's Character out of the world for good: its
+// player starts over, elsewhere, and the server hears of it (EventRemoved,
+// with where it last stood, for saving). An id that is no player's Character
+// is only despawned.
+func (s *State) removeCharacter(id EntityID) {
+	if ctl := component(s, &s.controls, controlKind, id); ctl != nil && ctl.Player != 0 {
+		ev := Event{Kind: EventRemoved, Player: ctl.Player, Entity: id, Area: NoArea}
+		if tr := component(s, &s.transforms, transformKind, id); tr != nil {
+			ev.Pos, ev.Heading = tr.Pos, tr.Heading
+		}
+		s.Events = append(s.Events, ev)
+		delete(s.players, ctl.Player)
+	}
+	s.despawn(id)
 }

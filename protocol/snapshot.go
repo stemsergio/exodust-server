@@ -61,6 +61,7 @@ const (
 	StateNone     = 0 // nothing that clients are told about: standing, walking
 	StateAirborne = 1 // in the air, jumping or falling: its driver has no control until it lands
 	StateBraking  = 2 // braced on the ground and still sliding: digging in
+	StateDead     = 3 // since version 12 (2026-12-28): dead; a body to loot with E, or a player's Character about to come back
 )
 
 const (

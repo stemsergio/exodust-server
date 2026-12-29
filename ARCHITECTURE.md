@@ -29,7 +29,16 @@
 >   log; Claude's review of the code against it, and the options, in `MAPS.md`. Later that day,
 >   once Sergio chose convex solids first, the built map as written in sections 2, 5, 7, 9 and 11,
 >   a row of the decision log and its defaults in section 13; then half cells (Sergio: go on with
->   the diagonals) in section 5 and their defaults in section 13.
+>   the diagonals) in section 5 and their defaults in section 13. On 2026-12-23, the first
+>   animation (Sergio asked for Keshin's run in the game and the wiki): animations in section 5,
+>   with where clips live and their names (settled by Claude once Sergio said each playable will
+>   have about a dozen), and two rows of the decision log and defaults in section 13. The same
+>   day, in the chat Game Editor, plan step 21's game maker part: powers, characters and the
+>   game's settings in sections 2 and 5, four rows of the decision log (Sergio's choices that day,
+>   on Claude's options) and their defaults in section 13.
+>   On 2026-12-28, in the chat Game Design Implementation, ten rows of the decision log for plan
+>   step 22 (Sergio's choices that day, and Claude's defaults for parts 5 to 7; the design is in
+>   `GAMEPLAY.md`), and runs in section 5.
 > - Decisions: each section says who proposed what and who decided it; section 13 lists them all
 >   with dates. Since 2026-12-04 Sergio is the architect and chooses; Claude proposes options with
 >   pros, cons and a recommendation, and writes the code.
@@ -70,7 +79,8 @@ Claude's).
 | **Entity** | One thing in an instance, spawned from a prefab: an id plus its components. A map may place an entity and override some of its prefab's values |
 | **Component** | Flat data about one aspect of an entity (section 4) |
 | **System** | A function that runs every tick over the entities that have certain components |
-| **Character** | The prefab family players drive. The first one draws keshin-chibi |
+| **Character** | The prefab family players drive. The first one draws keshin-chibi. Since 2026-12-23 (plan step 21) an account owns characters, each of a **species**: a prefab that can be played (section 5) |
+| **Power** | A skill or the basic attack a character uses (plan step 21, 2026-12-23): one of the game maker's list, named by prefabs; what it does comes with the effects core (plan step 13) |
 | **NPC** | An entity driven by a brain instead of a player |
 | **Prop** | A physical object nobody drives, like the garden chair |
 | **Piece** | A static prop a map is built from (a block, a wall, a tree, a house): a prefab placed among the map's pieces, which the server bakes into the static world. It never moves or changes and costs nothing per tick; Source calls them static props (section 5, since 2026-12-06) |
@@ -208,6 +218,32 @@ strings. Systems are functions over them. A new mechanic is a new component plus
   any size as a new piece and its model (grey, the blockout look level designers use, with its
   collision as a `UBX_` box inside); download it, shape it in Blender, upload it, and every map
   that places it takes the new look and shape.
+- **Animations belong to the client, like models** (leak 3 of Claude's review of 2026-12-06,
+  Sergio's decision: snapshots carry states as meaning, never animations; built for Keshin's run
+  on 2026-12-23, Sergio's request that day; the design is Claude's, for Sergio to confirm). Each
+  browser picks an entity's clip from what the server says it does (its state: airborne,
+  braking; later casting a skill, stunned) and what it sees (how fast it crosses the floor
+  between two snapshots). Locomotion comes from that speed, as Unreal's
+  and Unity's locomotion blends read the body's velocity: it costs no byte, works for every entity
+  (players, NPCs, a body something pushes) and gives the playback rate that keeps the feet
+  planted. So the states leak 3 still has to bring are the ones a browser can't see (casting,
+  stunned), and "walking" only if a pushed body must not look like it runs. Clips are found by
+  name, so the server, the protocol and the prefabs never name one, and a new clip is new art, not
+  new code.
+- **A model's clips live in its own file** (2026-12-23). Each playable character will have about a
+  dozen (Sergio, that day: idle, run, sprint, jump, attack, interact, its four powers and a couple
+  of emotes); the hundreds are across the game's characters, not in one. Claude had read
+  "hundreds" as per character and recommended clip files shared per set of bones (Unreal's
+  animations per skeleton); with a dozen, that costs more than it saves, so Claude settled it on
+  Sergio's leave to proceed as it saw fit: one file per model, from one Blender script, nothing new
+  in `models.json`, the game maker or uploads. The 0.32 s run weighs 11 KB and a clip of a second
+  about 35 KB, so a character's dozen is a few hundred KB, downloaded only when that character
+  shows up. Worth looking again only if a model's file passes about 1 MB, or many models come to
+  share the same bones.
+- **The clips' names** (Claude's, from Sergio's list): `idle`, `run`, `sprint` (and `walk` for slow
+  NPCs; these carry `metresPerSecond`), `jump` (played while airborne, a fall too), `brace`.
+  Attack, interact, the powers and emotes get their names with the server states that say when
+  they happen (leak 3, and the abilities of plan steps 13 and 15).
 
 **Today** (step 6, 2026-12-05; Sergio ran it on 2026-12-09: he edited a map and played it, and it
 works; tests not run yet) all of the above but the wall types:
@@ -260,6 +296,59 @@ pieces themselves are not tried yet) the pieces and the models:
   `/Game/Models`, falls back on the default pack, hides the collision meshes, and draws the pieces
   instanced. Since 2026-12-09 the map editor loads the models the same way (`models.js`, with the
   list in the map's answer) to draw them.
+
+**Today** (2026-12-23, written by Claude for Keshin's run; JS parses, and `models.js` and
+`animation.js` passed a throwaway check in Node with the real file; not run in a browser) the first
+animation. `keshin-chibi` is drawn by `keshin-hurt-animated.glb`. `models.js` keeps a model's clips
+and gives each copy bones of its own (`copyModel`). `animation.js` turns an entity's state and speed
+into an animation state (idle, locomotion, airborne, brace) and plays the model's clip for it
+(`idle`, `jump`, `brace`; for locomotion `walk`, `run` or `sprint`, the one made for the nearest
+speed, at the body's speed over the clip's: `metresPerSecond`, in the clip's glTF extras); the rest
+pose when the model has no such clip. The wiki's Keshin runs through the same code. Nothing changed
+on the server or the wire.
+
+**Powers, characters and the game's settings** (plan step 21, `GameDesign/controls-powers-and-
+progression.md` in the OneDrive folder; Sergio's four choices of 2026-12-23, on Claude's options,
+section 13; written by Claude the same day in the chat Game Editor):
+- **Powers are a list in the game maker**, like prefabs: each a versioned JSON document in
+  exodustWeb's `Powers` table (what players read, basic attack or skill, a cooldown, named base
+  values), its name never changing. A prefab names its powers in an optional `powers` field (1 to
+  3 base powers and the one playing it unlocks; prefab documents stay version 1, and this server
+  skips the field). What a power does comes with the effects core (plan step 13), as new fields of
+  its document; Unreal's abilities are data assets the same way.
+- **Since 2026-12-28 accounts have runs** (Sergio, plan step 22, `GAMEPLAY.md` "K"): a run is a
+  playthrough, never copied, with its own party, gold and progress; the characters below are a
+  run's party, the token names the run, and the game server reads `/internal/runs/{id}`. The two
+  points below describe step 21 as it was written on 2026-12-23.
+- **Accounts own characters**: exodustWeb's `Characters` table, one row per character, per account,
+  the same characters in every realm; each of a species (a prefab that can be played: a dynamic
+  body, a collider that pushes, a control and a mover) and with a hidden level that multiplies its
+  base powers' values from x0.8 to x1.2. The account names the one it plays. Each character will
+  keep its own power slots, which start as its prefab's, so replacement powers need no prefab
+  change.
+- **The token names the character, and the game server reads its sheet** from exodustWeb's
+  internal API, with the shared key, as it reads maps: the token stays small, and the sheet can
+  grow (stats, gear) without touching it. The token's claim `character` is the character's id;
+  `GET /internal/characters/{id}` answers its account (to check against the token's `sub`), its
+  prefab, its hidden level and factor (thousandths), and its powers' names. The world map's answer
+  carries every prefab that can be played and the powers its prefabs name, so the server has what
+  any character needs. Without the claim (an account that owns none) the player spawns as
+  `character`, as before.
+- **Maps have a kind**, a column of exodustWeb's `Maps` table: Story, Instance, PvP, World (a
+  realm's open world) or Custom; story maps have an order number, the next being the smallest
+  number above. Moving players from map to map needs this server to open story instances: later.
+- **The game's settings** are versioned JSON documents in exodustWeb's `GameSettings` table, one
+  per key, edited in the game maker's Settings page with the map each realm plays. The first is
+  `new-players`: the starting map, the characters a new account gets (hidden level fixed or rolled)
+  and the one it plays first, given the first time the account enters the game.
+
+**Today** (2026-12-23; exodustWeb compiles and its rules passed a throwaway check; Sergio's
+migration and a run in a browser are to come) exodustWeb's half is written: the tables, the
+editors and the Settings page, the token's claim, `/internal/characters/{id}`, and the world map's
+answer. This server's half was written on 2026-12-28 (Claude, chat Game Design Implementation, plan
+step 22's part 1; not run yet): it reads the claim, fetches the sheet (`cmd/server/characters.go`)
+and spawns each player as its character's prefab (the `Join` input names it); the keys of step
+21's second part are still to come.
 
 ## 6. Collisions: layers, masks and the pair filter
 
@@ -634,6 +723,22 @@ out), with Sergio's three choices of that day, on Claude's options:
 | 2026-12-11 | Known bug 21 (a jump pressed just before landing kept the speed, jump after jump): two landings, both built to test and switched per prefab and from Options: Classic, a short stand on the ground before the next jump; Dynamic, a jump at once after a burst of what the legs and the ground would do, plus a brace (Ctrl, the future crouch) that brakes hard, marks the floor and will cost health; how long a press of Space waits becomes a setting too. One may go after Sergio's test | Claude (Classic), Sergio (Dynamic and the brace) | Sergio: build both and test |
 | 2026-12-15 | The grid's limits (5 m cells, levels, 45° half cells) are the map editor's alone: the game, server and browser, plays the map built into one piece of world geometry, like any game's map, against future technical limits rather than for the player. It overrules "45° first" in physics (2026-12-11). exodustWeb builds it (Claude's reading, to confirm); its shapes in `MAPS.md` | Sergio | Sergio |
 | 2026-12-15 | The built map's shapes: convex solids first, boxes and hulls at any angle, with a sweep that slides along their faces; triangle meshes may join later as a second kind of shape, as may terrain heights | Claude (options: convex solids, a triangle mesh; recommended convex solids; and that the two can live together) | Sergio ("sólidos primero") |
+| 2026-12-23 | Animations are the browser's: it picks each entity's clip by name from the server's state and the speed it sees the body cross the floor at; locomotion comes from that speed, so nothing new goes on the wire; the clip names (`idle`, `walk`, `run`, `sprint`, `jump`, `brace`) and `metresPerSecond` in a clip's extras are the convention | Claude (Sergio asked for Keshin's run in the game and the wiki, with whatever architecture the game's animations need) | Claude, on that leave; for Sergio to confirm |
+| 2026-12-23 | A model's clips live in its own file: about a dozen per playable character, the hundreds being across characters. It replaces Claude's recommendation of clip files shared per set of bones, made on reading "hundreds" as per character | Sergio (the dozen: idle, run, sprint, jump, attack, interact, four powers, a couple of emotes), Claude (the call) | Claude, on Sergio's leave that day to proceed as it saw fit |
+| 2026-12-23 | Powers are a list in the game maker, each a versioned document like a prefab; prefabs name their powers | Claude (options: a list in the game maker, a fixed list in code until the effects core, inside each prefab; recommended the list) | Sergio: the list |
+| 2026-12-23 | Accounts own characters in a `Characters` table, per account, the same characters in every realm | Claude (options: a table per account, a table per realm as in WoW, one document per account; recommended per account) | Sergio: per account |
+| 2026-12-23 | The token names the character a player plays; the game server reads its sheet from exodustWeb's internal API | Claude (options: the token names it and the API serves it, or all in the token; recommended the first) | Sergio: token and API |
+| 2026-12-23 | Map kinds and story order are columns of the `Maps` table; the kinds are Story, Instance, PvP, World and Custom; the starting map is any map | Sergio (the three kinds and the order), Claude (options: columns with World, columns with three kinds, in the map document; recommended columns with World) | Sergio: columns with World, and PvP added |
+| 2026-12-28 | Plan step 22, the game design's base (`GAMEPLAY.md`): this chat (Game Design Implementation) builds each part end to end, step 21's game-server half included | Claude (options: end to end, or split across the chats' roles) | Sergio: end to end |
+| 2026-12-28 | Scripts are data ("when, who, if, do", a fixed vocabulary, forms in the editors) and live on what sets them off (placed entities and areas; prefabs give defaults); areas' events are known bug 9's first option (membership in the state, events worked out from its changes) | Claude (options: data, an embedded language, node graphs; on what sets them off, one list per map, prefabs only) | Sergio: Claude's recommendations |
+| 2026-12-28 | Travel to another map by reconnecting, never reloading the page; copies of maps by kind (World and PvP and Custom shared, Story and Instance one per player); a player connects where it was saved | Claude (options: reconnecting, or moving the tab inside the server; by kind, all shared, all private) | Sergio: Claude's recommendations, "as long as you don't refresh the tab" |
+| 2026-12-28 | Saving: results (facts once, states newest-wins) journaled on the game server's disk every tick, then applied once by exodustWeb (ids), states every 10 s and at every leave, travel and stop; play sessions, the newest login winning | Claude (after researching how AAA MMOs save, on Sergio's request: WoW-style periodic saves, EVE's database, the research on MMO persistence) | Sergio: Claude's recommendation |
+| 2026-12-28 | Stats in the database and in code; growth like Skyrim's skills crossed with Pokémon's effort values; perks, buffs, passives and gear as effects | Sergio (the direction), Claude (the design, `GAMEPLAY.md` "H", to confirm) | Sergio |
+| 2026-12-28 | Loot stays on the mob's body: the first to get its aggro 50 %, the rest by damage; a countdown from 50 to 0 over 25 s opens it by share, then 15 s for anyone | Sergio | Sergio; one pool, first come, is Claude's reading, to confirm |
+| 2026-12-28 | Death: half the carried gold lost, half to the bank; spending takes carried gold first; a bag of slots with a max stack per item, no item weight | Sergio | Sergio; later that day the lost half became loot on the body, and the bank the run's; later still, thirds (below) |
+| 2026-12-28 | Death's gold in thirds: dropped as loot (never for its player or his faction), lost, banked; WarTokens, a currency of each run's own, never transferred; the smaller faction online gets a bonus on looted gold and WarTokens, up to 2x at 80-20, which the realm works out and hands to its instances as a sim input; loot made instant later, not now | Sergio | Sergio (the bonus beyond two factions and what counts as online: Claude's readings, `GAMEPLAY.md` J to N) |
+| 2026-12-28 | The game maker's stats, effects and items are tables of named documents like powers, edited as JSON with their fields described (one editor for the three); effects in sim are an array per entity; loot pools on bodies, bags on the ground for a player's lost gold; protocol 12 ("you" messages, state dead) | Claude (on Sergio's "H", "I" and "J") | Claude's defaults, to confirm (`GAMEPLAY.md`, "How parts 5 to 7 were built") |
+| 2026-12-28 | Accounts have runs, not characters: playthroughs never copied, each with its own party (which the story grows), gold, bank and progress; the most per account a game maker setting; the token names the run | Sergio | Sergio; the setting on the game maker's Settings page (Runs) is Claude's reading of "my general options" |
 
 Defaults Claude chose while writing this, for Sergio to confirm or change:
 - Entity ids carry a generation counter (section 4).
@@ -882,3 +987,41 @@ Defaults Claude chose while writing this, for Sergio to confirm or change:
     centimetres: only a look, since bodies never get near it.
   - A half cell's spawn point, for a map without any, is the middle of the circle that fits in it.
     A point on a cut counts as on the floor.
+- The first animation (2026-12-23, written by Claude for Keshin's run; not run in a browser):
+  - A body slower than 0.25 m/s across the floor stands; one clip gives way to the next over 0.1 s
+    (Keshin's README: no jerk), but a thing that just came into view starts in its clip at once.
+  - Airborne and braced come before speed. A locomotion clip without `metresPerSecond` counts as
+    made for 2 m/s, the Character's speed; among several, the nearest speed wins by ratio (1 m/s is
+    as far from 2 as 4 is).
+  - Every entity on screen plays its clips every frame, seen or not; fewer updates for far or
+    hidden ones wait for a crowd that needs it.
+  - The wiki's Keshin runs at 2 m/s on the spot while the pedestal turns; his old breath is gone
+    (the run moves him). For players who ask for less motion he stands still at 0.15 s of his run,
+    one foot 69 mm above the other, the most.
+- Plan step 21's game maker part (2026-12-23, written by Claude in the chat Game Editor; compiles,
+  not run):
+  - A power's document: what players read, its kind (basic attack or skill), a description, a
+    cooldown (0 to 600 s, never multiplied) and up to 16 named values (the ones the hidden level
+    multiplies). Keshin's three are seeded when the table is empty, with 2 s cooldowns as
+    placeholders, and `character` gets them if it names no powers.
+  - A prefab names 1 to 3 base powers and at most one it unlocks, all different; powers need a
+    Control.
+  - A prefab can be played (a species) with a dynamic body, a collider that isn't a zone, a control
+    and a mover; there is no "playable" switch. A species new players get must stay playable, and
+    one that new players get or that accounts own can't be deleted, nor a power a prefab names,
+    nor the starting map.
+  - The hidden level goes from 0 to 100, and the factor in a straight line from x0.8 to x1.2 (50 is
+    the prefab's own values), each level 0.004, so it is exact in thousandths. Rolled once when a
+    character is given, every level as likely, unless the setting fixes it; whether it then grows
+    by playing (the Level stat, hidden) is still Sergio's to say.
+  - The starting account is given the first time an account enters the game owning no character
+    (the game page or a token), so accounts made before get it too, once; the account's choice of
+    character is checked like a revision, so two tabs can't both give it.
+  - The game's settings are one table of keyed documents (`GameSettings`); a key never saved reads
+    as its defaults (new players get one `character`, its hidden level rolled).
+  - Story numbers go from 1 to 1 000 000, unique among story maps; maps made before are Custom.
+  - The map each realm plays moved from Options to the game maker's Settings page, next to the
+    new players' setting; Options keeps the landing test.
+  - The world map's answer carries every prefab that can be played, whether the map uses it or not;
+    saving any of them changes what the server plays, so it reloads the map (today the same
+    happens for `character`).

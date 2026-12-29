@@ -173,6 +173,11 @@ Recommended: the first. Its smaller choices, Claude's defaults: a body is in an 
 (under its middle) is; only driven entities count at first (Characters and NPCs); events carry the
 tick, the area and the entity.
 
+**Chosen on 2026-12-28**, with plan step 22 (Sergio accepted Claude's recommendations that day,
+`GAMEPLAY.md`): the first, built the same day (`sim/events.go`; scripts on areas react to it,
+`sim/scripts.go`). Areas of kind spawn gained an optional facing and, in the built map, the
+height of the floor under their centre (`z`): where a travel arrives.
+
 ## The choice of 2026-12-11
 
 Three ways to describe a map's shape were weighed:

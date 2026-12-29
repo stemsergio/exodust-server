@@ -1,6 +1,11 @@
 package sim
 
-import "exodust/server/physics"
+import (
+	"slices"
+	"strings"
+
+	"exodust/server/physics"
+)
 
 // Prefabs: templates for entities (../ARCHITECTURE.md, section 5).
 //
@@ -31,6 +36,19 @@ type Prefab struct {
 	Visual   *Visual
 	Mover    *Mover // it walks under its own power
 
+	// Interactable (since 2026-12-28): E reaches it; Prompt is what players
+	// read for it ("Open"), sent to clients in the welcome, never read by the
+	// tick. Scripts are the ones its entities have unless a map gives one its
+	// own (scripts.go): indices into Content.Scripts.
+	Interactable *Interactable
+	Prompt       string
+	Scripts      []int32
+
+	// Since 2026-12-28 (plan step 22, parts 5 and 7): the stats its entities start with (nil:
+	// none: it can't be hurt), and its loot table (nil: it leaves nothing).
+	Stats *Stats
+	Loot  *LootTable
+
 	// As a piece (pieces.go): whether it may be one, its boxes facing south
 	// (none without a collider), and whether they block (its collider is
 	// active). onlyPiece: its collider is several boxes, which no entity can
@@ -53,11 +71,31 @@ type Content struct {
 	Spawns    []Spawn     // where players appear, taking turns; never empty
 	Placed    []Placement // the entities the world starts with
 	Pieces    []Piece     // the map's pieces, for the clients to draw (pieces.go)
-	Areas     []Area      // the map's areas (areas.go); nothing uses them yet
+	Areas     []Area      // the map's areas (areas.go): their events since 2026-12-28 (events.go)
+
+	// MapID is exodustWeb's id of the map played (0: the built-in Z): a
+	// travel to it is a teleport (scripts.go). Scripts are every script of
+	// the map and its prefabs; areas, placements and prefabs name theirs by
+	// index (since 2026-12-28, plan step 22).
+	MapID   int64
+	Scripts []Script
+
+	// The game maker's stats, effects and items (since 2026-12-28, plan step 22), each sorted by
+	// name; the statuses effects give; the stats the code knows; the status "stunned" (its index
+	// plus 1; 0: none); and the built-in prefab of a bag on the ground (0: none, a game without HP).
+	Stats    []StatDef
+	Effects  []EffectDef
+	Items    []ItemDef
+	Statuses []string
+	engine   engineStats
+	stunned  uint8
+	lootBag  PrefabID
 
 	// static is what physics moves bodies against: the level, and the boxes
-	// of the pieces, baked in once by NewContent (pieces.go).
-	static *staticWorld
+	// of the pieces, baked in once by NewContent (pieces.go). areaCells
+	// finds the areas over a point (areas.go).
+	static    *staticWorld
+	areaCells areaIndex
 }
 
 // Spawn is a point where players appear, and the way they face there.
@@ -73,9 +111,15 @@ type Placement struct {
 	Pos     physics.Vec3
 	Heading physics.Angle
 
-	Visible Override // Visual.Visible
-	Active  Override // Collider.Active
-	Gravity Override // Body.Gravity
+	Visible      Override // Visual.Visible
+	Active       Override // Collider.Active
+	Gravity      Override // Body.Gravity
+	Interactable Override // Interactable.Enabled (since 2026-12-28)
+
+	// Its own scripts (since 2026-12-28): when OwnScripts, these replace its
+	// prefab's, none included. Indices into Content.Scripts.
+	OwnScripts bool
+	Scripts    []int32
 }
 
 // Override is what a placed entity says about one of its prefab's switches.
@@ -99,6 +143,42 @@ func (o Override) apply(v *bool) {
 
 // Prefab returns prefab id, which must be one of c's: from 1 to len(c.Prefabs).
 func (c *Content) Prefab(id PrefabID) *Prefab { return &c.Prefabs[id-1] }
+
+// PrefabNamed returns the id of the prefab called name, and false if c has
+// none: the server finds a character's species with it (since 2026-12-28).
+// The prefabs are sorted by name, so it is a binary search.
+func (c *Content) PrefabNamed(name string) (PrefabID, bool) {
+	i, found := slices.BinarySearchFunc(c.Prefabs, name, func(p Prefab, n string) int { return strings.Compare(p.Name, n) })
+	if !found {
+		return 0, false
+	}
+	return PrefabID(i + 1), true
+}
+
+// Fits reports whether a body of prefab p, facing heading, can stand at pos
+// without being inside anything solid of the static world: the server asks
+// before putting a Character back where it was saved (2026-12-28), since the
+// map may have been edited since. Touching a floor or a wall is fitting. A
+// prefab without a collider fits anywhere inside the map. It only reads.
+func (c *Content) Fits(p PrefabID, pos physics.Vec3, heading physics.Angle) bool {
+	b := c.Level.bounds
+	if pos.X < physics.FromMM(b.WestMM) || pos.X > physics.FromMM(b.EastMM) ||
+		pos.Y < physics.FromMM(b.SouthMM) || pos.Y > physics.FromMM(b.NorthMM) ||
+		pos.Z < physics.FromMM(-edgeFloorMM) || pos.Z >= physics.FromMM(maxPlacedZMM) {
+		return false
+	}
+	pf := c.Prefab(p)
+	if pf.Collider == nil {
+		return true
+	}
+	box := facing(pf.Collider.Shape, heading).Bounds().Offset(pos)
+	for _, s := range c.static.SolidsNear(box, nil) {
+		if s.Overlaps(box) {
+			return false
+		}
+	}
+	return true
+}
 
 // The built-in prefabs' ids in builtinContent: sorted by name, "character"
 // comes first.

@@ -92,6 +92,11 @@ func sameState(a, b *State) bool {
 		sameTable(a.transforms, b.transforms) && sameTable(a.bodies, b.bodies) &&
 		sameTable(a.colliders, b.colliders) && sameTable(a.controls, b.controls) &&
 		sameTable(a.visuals, b.visuals) && sameTable(a.movers, b.movers) &&
+		sameTable(a.interactables, b.interactables) &&
+		slices.Equal(a.Events, b.Events) && slices.Equal(a.inside, b.inside) &&
+		sameTable(a.statses, b.statses) && sameTable(a.effectses, b.effectses) &&
+		sameTable(a.lives, b.lives) && sameTable(a.loots, b.loots) && sameTable(a.bags, b.bags) &&
+		a.Seed == b.Seed && a.nextItem == b.nextItem && a.bonus == b.bonus &&
 		maps.Equal(a.players, b.players)
 }
 
@@ -780,7 +785,7 @@ func TestTapIsStampedWithItsTick(t *testing.T) {
 
 func TestHoldingWithoutANewPressStampsNothing(t *testing.T) {
 	s := holding(joined(1), 1, KeyRight, 5)
-	if _, ctl := characterOf(t, s, 1); ctl.LastPress != [8]int64{} {
+	if _, ctl := characterOf(t, s, 1); ctl.LastPress != [keyBits]int64{} {
 		t.Fatalf("holding recorded presses: %v", ctl.LastPress)
 	}
 }

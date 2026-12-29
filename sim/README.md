@@ -87,6 +87,11 @@ Files:
 - `areas.go`: the map's areas (version 3): checked and kept in the `Content`; nothing uses them yet.
 - `jump.go`: the committed jump (plan step 12): its die, and the aim kept within its limit in the
   air. The landing that leads to the next jump is `steer`'s, in `move.go`.
+- `events.go` (since 2026-12-28, plan step 22): phase 4's events: who entered and left each
+  area and zone entity (membership kept in the state, known bug 9's first option), and who
+  interacted with what (E); the server reads `State.Events` after each tick.
+- `scripts.go` (since 2026-12-28): scripts, world rules from data on areas, placed entities and
+  prefabs ("when, who, do"): a travel to this map (a teleport) or to another (EventTravel).
 - `buffer.go`: the input buffer (`takePress`; `takePressWithin`, for the jump's buffer of its
   prefab).
 

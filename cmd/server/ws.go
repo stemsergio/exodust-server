@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,18 @@ type client struct {
 	tab    uint64          // this connection's number, server-wide: a newer tab has a higher one
 	view   tabView         // what this tab was told, for the next snapshot's deltas (interest.go); only its instance's loop touches it
 
+	// The run it plays, from its token and exodustWeb's sheet (since
+	// 2026-12-28, plan step 22, runs.go): 0 and nil for the load bot and an
+	// account with none, which play the players' prefab and are never saved.
+	// session is the play session its token opened.
+	run     int64
+	session string
+	sheet   *runSheet
+
+	// lastYou is the last "you" message this tab got (protocol 12): only its instance's loop
+	// touches it.
+	lastYou []byte
+
 	// keys are the keys this tab holds (a sim.Keys: moving, and jump), and yaw where
 	// it looks (a physics.Angle), written by this tab's reader goroutine and
 	// read by its instance's loop on every tick. Atomic, so both can touch
@@ -38,6 +51,18 @@ type client struct {
 	// tick. Without it, a tap shorter than one tick (press and release both
 	// between two ticks) would be lost: being fast must never cost you the input.
 	pressed atomic.Uint32
+}
+
+// stateKey names whose state this tab's player's is (realm.go): its run, or
+// its account when it has none.
+func (c *client) stateKey() string { return stateKey(c.userID, c.run) }
+
+// stateKey names the state of run (0: none) of account.
+func stateKey(account string, run int64) string {
+	if run == 0 {
+		return "account " + account
+	}
+	return "run " + strconv.FormatInt(run, 10)
 }
 
 // outbound is one message for a tab: JSON text (the welcome) or binary (a
@@ -75,14 +100,34 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	userID, err := verifyToken(string(data), s.secret)
+	claims, err := verifyToken(string(data), s.secret)
 	if err != nil {
 		log.Printf("rejected connection: %v", err)
 		conn.Close(websocket.StatusPolicyViolation, "invalid token")
 		return
 	}
+	userID := claims.account
 
-	c := &client{conn: conn, userID: userID, send: make(chan outbound, 16), tab: nextTab.Add(1)}
+	c := &client{conn: conn, userID: userID, send: make(chan outbound, 16), tab: nextTab.Add(1),
+		run: claims.run, session: claims.session}
+
+	// The run it plays (since 2026-12-28): its sheet, from exodustWeb.
+	// Without it the tab can't play: a run that couldn't be saved must not
+	// play (Claude's default). The page tries again in a few seconds.
+	if c.run != 0 {
+		sheet, err := s.realm.src.sheet(c.run)
+		if err != nil {
+			log.Printf("account %s: run %d: %v", userID, c.run, err)
+			conn.Close(closeUnavailable, "your run can't be loaded right now")
+			return
+		}
+		if sheet.Account != userID {
+			log.Printf("account %s: its token names run %d, which belongs to another account", userID, c.run)
+			conn.Close(websocket.StatusPolicyViolation, "that run is not yours")
+			return
+		}
+		c.sheet = &sheet
+	}
 
 	// 2. One tab per player, server-wide: this tab becomes the account's tab,
 	//    and the one it replaces is disconnected, whatever instance it is in.

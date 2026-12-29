@@ -46,6 +46,24 @@ func (a *accounts) connect(c *client) (replaced *client) {
 	return replaced
 }
 
+// closeSession closes the tab still playing run in play session session, if
+// there is one: exodustWeb refused that session's saves, since a newer one
+// plays the run elsewhere (another realm, another tab; plan step 22's play
+// sessions, saver.go). The saver calls it, from its own goroutine.
+func (a *accounts) closeSession(run int64, session string) {
+	a.mu.Lock()
+	var gone []*client
+	for _, c := range a.tabs {
+		if c.run == run && c.session == session {
+			gone = append(gone, c)
+		}
+	}
+	a.mu.Unlock()
+	for _, c := range gone {
+		go c.conn.Close(closeReplaced, "your run was opened elsewhere")
+	}
+}
+
 // disconnect forgets c as its account's current tab, unless a newer tab has
 // already taken its place (then the newer one stays).
 func (a *accounts) disconnect(c *client) {

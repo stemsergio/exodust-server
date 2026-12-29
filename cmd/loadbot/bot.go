@@ -68,6 +68,9 @@ func runBot(ctx context.Context, n int, cfg config, st *stats) {
 
 		if kind == websocket.MessageText {
 			var welcome protocol.Welcome
+			if err := json.Unmarshal(data, &welcome); err == nil && welcome.Type == "you" && welcome.V == protocol.Version {
+				continue // its own screen (since protocol 12): nothing for a bot to check
+			}
 			if err := json.Unmarshal(data, &welcome); err != nil || welcome.Type != "welcome" || welcome.V != protocol.Version {
 				st.broken.Add(1)
 				log.Printf("%s: not a welcome of version %d: %.200s", account, protocol.Version, data)

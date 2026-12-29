@@ -77,6 +77,11 @@ type Control struct {
 	Player PlayerID // who drives it; 0: no player, so a brain may (Input.Entity)
 	Held   Keys     // keys held now: forward, back, left, right, relative to Yaw
 
+	// Faction is its player's run's faction (since 2026-12-28, prepared: factions come later, chosen
+	// once the main story ends, Sergio); 0: none. Loot reads it (loot.go): a player's lost gold is
+	// closed to its faction, and the smaller faction online gets a bonus.
+	Faction uint8
+
 	// Yaw is where its driver looks (the camera's heading; a phone's stick):
 	// "forward" points there, and on the ground the body turns to face it.
 	// It is the driver's request, as the last input said, and only inputs
@@ -87,7 +92,7 @@ type Control struct {
 	// entity starts looking the way it faces (entity.go).
 	Yaw physics.Angle
 
-	LastPress [8]int64 // per key bit (KeyForward is 0): tick of its last unused press; 0 = none
+	LastPress [keyBits]int64 // per key bit (KeyForward is 0): tick of its last unused press; 0 = none
 
 	// DisconnectedAt is the tick its player's last tab closed; 0 = connected.
 	// A disconnected Character stays in the world, still and vulnerable, for
@@ -101,6 +106,15 @@ type Control struct {
 // reads it.
 type Visual struct {
 	Visible bool // switch: off, snapshots leave the entity out
+}
+
+// Interactable is something a driven body can interact with by pressing E
+// (since 2026-12-28, plan step 22, events.go): a door, a chest, a lever. What
+// players read for it, its prompt ("Open"), stays on the prefab
+// (Prefab.Prompt), as the model does: the tick never reads it.
+type Interactable struct {
+	Reach   physics.Fixed // how far from its origin a body's origin may be, in metres
+	Enabled bool          // switch: off, nothing can interact with it (a locked door)
 }
 
 // Mover is how an entity walks under its own power: the settings of the

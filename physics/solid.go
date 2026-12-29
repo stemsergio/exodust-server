@@ -53,6 +53,27 @@ func BoxSolid(b Box) Solid { return Solid{Bounds: b} }
 // nothing more.
 func (s Solid) IsBox() bool { return s.hull == nil }
 
+// Overlaps reports whether box b and solid s overlap: some part of b is
+// inside s. Touching is not overlapping. It is the separating axis test of
+// the top of this file: no direction separates them. The game asks it before
+// putting a body back where it was saved (2026-12-28, ../GAMEPLAY.md): a map
+// edited since may have a wall there now.
+func (s Solid) Overlaps(b Box) bool {
+	if !s.Bounds.Overlaps(b) {
+		return false // the box's own three axes: the hull's shadows along them are its Bounds
+	}
+	if s.hull == nil {
+		return true
+	}
+	for _, a := range s.hull.axes {
+		lo, hi := a.dir.span(b)
+		if hi <= a.lo || lo >= a.hi {
+			return false
+		}
+	}
+	return true
+}
+
 // HullSolid returns the convex solid with these corners and faces, each face
 // the indices of its corners in counter-clockwise order seen from outside. It
 // trusts them: the caller checks first that they close a convex solid with

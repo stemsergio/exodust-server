@@ -250,6 +250,9 @@ func (ps PrefabSpec) canBePiece() bool {
 	if ps.Control || ps.Mover != nil {
 		return false
 	}
+	if ps.Interactable != nil || len(ps.Scripts) > 0 {
+		return false // E reaches it, or something happens to it: it can change (since 2026-12-28)
+	}
 	if ps.Body != nil && ps.Body.Mode != "static" {
 		return false
 	}

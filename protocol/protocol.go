@@ -23,7 +23,13 @@
 // key in inputs (Ctrl or C), state 2 (braking: braced and still sliding,
 // which clients mark on the floor), and each prefab that braces saying so in
 // the welcome; 10 (2026-12-15, the built map of ../MAPS.md), the map in the
-// welcome as built: its bounds and the solids clients draw, no cells.
+// welcome as built: its bounds and the solids clients draw, no cells; 11
+// (2026-12-28, plan step 22, ../GAMEPLAY.md), the "interact" key (E) in
+// inputs, each interactable prefab's prompt and reach in the welcome, and the
+// closing codes 4004 (travel) and 4005 (the character can't be loaded now);
+// 12 (later that day, plan step 22's parts 5 to 7), the stats and items in the
+// welcome, the "you" message (your own bars, statuses, bag and gold, sent
+// when they change), and state 3, dead.
 //
 // Every message carries the version: JSON ones as "v", binary ones in their
 // second byte. A page from before an update speaks an older one: the server
@@ -34,8 +40,9 @@
 //	first message  the token from exodustWeb (a JWT signed with the key both
 //	               share, issued by TokenIssuer for TokenAudience)
 //	then           Input, as JSON:
-//	               {"v":10,"type":"input","seq":17,"forward":true,"back":false,
-//	                "left":false,"right":true,"jump":false,"brace":false,"yaw":1073741824}
+//	               {"v":11,"type":"input","seq":17,"forward":true,"back":false,
+//	                "left":false,"right":true,"jump":false,"brace":false,
+//	                "interact":false,"yaw":1073741824}
 //	               every time the held keys change, and while the camera turns
 //	               (at most once per tick). forward, back, left and right are
 //	               W, S, A and D, relative to "yaw": where the player looks, a
@@ -50,7 +57,11 @@
 //	               press (up, then down), so a page sends it down and then up
 //	               again, each as its own message. "brace" (since version 9)
 //	               is held: the feet planted, braking hard, for a prefab with
-//	               the Dynamic landing. A missing field means false, or north.
+//	               the Dynamic landing. "interact" (since version 11) is E,
+//	               counted per press like "jump": the nearest interactable
+//	               thing in reach in front of the body, on the ground (the
+//	               welcome says which prefabs are, their prompt and reach).
+//	               A missing field means false, or north.
 //	               "seq" numbers the inputs of a connection 1, 2, 3…; an input
 //	               whose seq is not above the last one is dropped (0: not
 //	               numbered, as when typed by hand in the page's console).
@@ -59,14 +70,14 @@
 // Server -> client:
 //
 //	Welcome, as JSON text, once, after the token is accepted:
-//	  {"v":10,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
+//	  {"v":11,"type":"welcome","you":3,"tickRate":30,"snapshotRate":30,
 //	   "map":{"name":"Arena","bounds":[-7500,7500,-5000,5000],
 //	          "solids":[{"look":"ground","box":[-7500,2500,0,5000,-50,1000]},
 //	                    {"look":"edge","box":[-7550,2550,5000,5050,-50,1500]},
 //	                    {"look":"fence","corners":[[0,0,-50],[2000,0,-50],...],"faces":[[0,2,1],...]}],
 //	          "pieces":[[3,-5000,2500,1000,2],[3,0,2500,1000,1]]},
 //	   "prefabs":[{"id":1,"name":"character","model":"keshin-chibi","airAim":715827882,"brace":true},
-//	              {"id":2,"name":"garden-chair","model":"garden-chair"},
+//	              {"id":2,"name":"cave-door","model":"cave-door","interact":{"prompt":"Enter","reach":2000}},
 //	              {"id":3,"name":"stone-block","model":"stone-block"}]}
 //	  "you" is your player number: the entity whose player is "you" is yours.
 //	  "snapshotRate" is how many snapshots come per second. "map" is the map
@@ -97,6 +108,11 @@
 //	  within it; a client keeps its camera within it too, so what you see is
 //	  where you aim. "brace" (since version 9) is true for a prefab that
 //	  braces when its driver holds the brace key: phones show it a button.
+//	  "interact" (since version 11), for a prefab E reaches: what players
+//	  read for it ("prompt") and how far its origin reaches, in whole
+//	  millimetres ("reach"); in front means within 60° of where the body
+//	  faces. A client shows the prompt when one is in reach; the server
+//	  decides what E reaches.
 //	Snapshot, binary, snapshotRate times per second (snapshot.go): what
 //	  changed near your Character since the snapshot before. A keyframe (the
 //	  first one, or after one had to be dropped) carries everything near it.
@@ -111,17 +127,24 @@
 //	      reconnect.
 //	4002  CloseFull: the instance has no room. Don't reconnect at once.
 //	4003  CloseOldVersion: the client speaks another protocol version. Reload.
+//	4004  CloseTravel (since version 11): your Character went to another map
+//	      (a door, a teleport). Reconnect at once, without reloading the page:
+//	      the server sends you there, and a new welcome brings its map.
+//	4005  CloseUnavailable (since version 11): your character can't be loaded
+//	      right now (exodustWeb didn't answer). Reconnect in a few seconds.
 package protocol
 
 // Version is the version of the messages, sent in every one of them.
-const Version = 10
+const Version = 12
 
 // Closing codes.
 const (
-	CloseReplaced   = 4000
-	CloseMapChanged = 4001
-	CloseFull       = 4002
-	CloseOldVersion = 4003
+	CloseReplaced    = 4000
+	CloseMapChanged  = 4001
+	CloseFull        = 4002
+	CloseOldVersion  = 4003
+	CloseTravel      = 4004
+	CloseUnavailable = 4005
 )
 
 // The token every connection starts with: a JWT, HS256, from TokenIssuer
@@ -133,16 +156,17 @@ const (
 
 // Input is what a client sends when its held keys or its yaw change.
 type Input struct {
-	V       int    `json:"v"`
-	Type    string `json:"type"` // "input"
-	Seq     uint64 `json:"seq"`
-	Forward bool   `json:"forward"`
-	Back    bool   `json:"back"`
-	Left    bool   `json:"left"`
-	Right   bool   `json:"right"`
-	Jump    bool   `json:"jump"`
-	Brace   bool   `json:"brace"` // since version 9: held, the feet planted (Ctrl or C)
-	Yaw     uint32 `json:"yaw"`
+	V        int    `json:"v"`
+	Type     string `json:"type"` // "input"
+	Seq      uint64 `json:"seq"`
+	Forward  bool   `json:"forward"`
+	Back     bool   `json:"back"`
+	Left     bool   `json:"left"`
+	Right    bool   `json:"right"`
+	Jump     bool   `json:"jump"`
+	Brace    bool   `json:"brace"`    // since version 9: held, the feet planted (Ctrl or C)
+	Interact bool   `json:"interact"` // since version 11: E, counted per press
+	Yaw      uint32 `json:"yaw"`
 }
 
 // Welcome is the first message a client receives.
@@ -154,6 +178,50 @@ type Welcome struct {
 	SnapshotRate int      `json:"snapshotRate"`
 	Map          Map      `json:"map"`
 	Prefabs      []Prefab `json:"prefabs"`
+
+	// Since version 12: the game's stats and items, in the order "you" messages give them.
+	Stats []StatInfo `json:"stats"`
+	Items []ItemInfo `json:"items"`
+}
+
+// StatInfo is what a client reads of a stat: its name, what players read, whether it is a bar
+// (a current value under a maximum: HP, stamina) and whether players see it.
+type StatInfo struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Bar         bool   `json:"bar"`
+	Shown       bool   `json:"shown"`
+}
+
+// ItemInfo is what a client reads of an item: its name, what players read, its rarity, how many
+// fit in a slot, and what it is drawn as on the ground (a model's name; "": none).
+type ItemInfo struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Rarity      string `json:"rarity"`
+	MaxStack    int    `json:"maxStack"`
+	Model       string `json:"model,omitempty"`
+}
+
+// You is what a player's own screen shows of its Character (since version 12), as JSON text,
+// sent when it changes: each stat's value (a bar's maximum) and a bar's current value, in the
+// welcome's order of stats (in thousandths); its statuses (words); its bag (slots that hold
+// something: the slot, the item's place in the welcome's items, how many); its carried gold, its
+// bank and its WarTokens (a currency of its run's own, since 2026-12-28); and whether it is dead.
+//
+//	{"v":12,"type":"you","values":[100000,...],"bars":[87500,...],"statuses":["burning"],
+//	 "bag":[[0,3,12],[4,1,1]],"gold":120,"bank":40,"warTokens":3,"dead":false}
+type You struct {
+	V         int      `json:"v"`
+	Type      string   `json:"type"` // "you"
+	Values    []int64  `json:"values"`
+	Bars      []int64  `json:"bars"`
+	Statuses  []string `json:"statuses"`
+	Bag       [][3]int `json:"bag"`
+	Gold      int64    `json:"gold"`
+	Bank      int64    `json:"bank"`
+	WarTokens int64    `json:"warTokens"`
+	Dead      bool     `json:"dead"`
 }
 
 // Map is the map being played, for drawing, as built (since version 10): the
@@ -189,4 +257,15 @@ type Prefab struct {
 	// Brace: it braces when its driver holds the brace key (since version 9);
 	// left out for a prefab that doesn't.
 	Brace bool `json:"brace,omitempty"`
+
+	// Interact: E reaches it (since version 11); left out for a prefab E
+	// doesn't reach.
+	Interact *Interact `json:"interact,omitempty"`
+}
+
+// Interact is how E reaches a prefab's entities: what players read for it,
+// and how far from its origin, in whole millimetres.
+type Interact struct {
+	Prompt string `json:"prompt"`
+	Reach  int32  `json:"reach"`
 }

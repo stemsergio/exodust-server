@@ -131,7 +131,7 @@ func TestFetchTheWorldMap(t *testing.T) {
 		Heading: physics.HalfTurn,
 		Visible: sim.Off,
 	}
-	if len(c.Placed) != 1 || c.Placed[0] != wantChair {
+	if len(c.Placed) != 1 || !reflect.DeepEqual(c.Placed[0], wantChair) {
 		t.Fatalf("got placed entities %+v, want only %+v", c.Placed, wantChair)
 	}
 }

@@ -86,6 +86,13 @@ type areaDoc struct {
 	Width  json.Number `json:"width"`
 	Depth  json.Number `json:"depth"`
 	Radius json.Number `json:"radius"`
+
+	// Since 2026-12-28 (plan step 22): the floor's height under its centre
+	// (the builder's), the way a travel arriving in it faces (degrees;
+	// missing: as the body faced), and its scripts.
+	Z       json.Number `json:"z"`
+	Facing  json.Number `json:"facing"`
+	Scripts []scriptDoc `json:"scripts"`
 }
 
 // levelConfig reads the map's bounds and solids into what sim.NewLevel
@@ -163,6 +170,63 @@ type entityDoc struct {
 	Heading   json.Number   `json:"heading"`
 	Overrides *overridesDoc `json:"overrides"`
 	Brain     *brainDoc     `json:"brain"`
+
+	// Since 2026-12-28 (plan step 22): its own scripts, which replace its
+	// prefab's; missing (nil): the prefab's; an empty list: none. Its name
+	// is exodustWeb's to check (unique in the map); scripts will reach other
+	// things by it.
+	Scripts *[]scriptDoc `json:"scripts"`
+}
+
+// scriptDoc mirrors MapScript in MapDocument.cs: a script as the editors
+// write it (sim/scripts.go).
+type scriptDoc struct {
+	When string      `json:"when"` // "enter", "leave" or "interact"
+	Who  string      `json:"who"`  // "players" (or missing), "npcs" or "anyone"
+	Do   []actionDoc `json:"do"`
+}
+
+// actionDoc is one action: exactly one field set.
+type actionDoc struct {
+	Travel *travelDoc `json:"travel"`
+	Effect string     `json:"effect"` // since 2026-12-28: an effect's name
+}
+
+// travelDoc is a travel: "map" is a map's id, "next-story", or missing (this
+// map: a teleport); "arrival" an area of kind spawn in it, or missing (its
+// spawn points).
+type travelDoc struct {
+	Map     json.RawMessage `json:"map"`
+	Arrival string          `json:"arrival"`
+}
+
+// scriptSpecs turns scripts as written into sim's design (what, for errors).
+func scriptSpecs(docs []scriptDoc, what string) ([]sim.ScriptSpec, error) {
+	var out []sim.ScriptSpec
+	for i, d := range docs {
+		ss := sim.ScriptSpec{When: d.When, Who: d.Who}
+		for k, a := range d.Do {
+			as := sim.ActionSpec{Effect: a.Effect}
+			if t := a.Travel; t != nil {
+				ts := &sim.TravelSpec{Arrival: t.Arrival}
+				switch m := strings.TrimSpace(string(t.Map)); {
+				case m == "" || m == "null":
+				case m == `"next-story"`:
+					ts.NextStory = true
+				default:
+					id, err := strconv.ParseInt(m, 10, 64)
+					if err != nil || id <= 0 {
+						return nil, fmt.Errorf("%s, script %d, action %d: a travel's map is a map's id or \"next-story\", not %s", what, i+1, k+1, m)
+					}
+					ts.Map = id
+				}
+				as.Travel = ts
+			}
+			ss.Do = append(ss.Do, as)
+		}
+		out = append(out, ss)
+	}
+	return out, nil
 }
 
 // brainDoc mirrors MapBrain in MapDocument.cs, which the built map carries
@@ -182,9 +246,10 @@ type pointDoc struct {
 }
 
 type overridesDoc struct {
-	Visible *bool `json:"visible"`
-	Active  *bool `json:"active"`
-	Gravity *bool `json:"gravity"`
+	Visible      *bool `json:"visible"`
+	Active       *bool `json:"active"`
+	Gravity      *bool `json:"gravity"`
+	Interactable *bool `json:"interactable"` // since 2026-12-28
 }
 
 // prefabEntry is one prefab in exodustWeb's answer.
@@ -202,6 +267,119 @@ type prefabDocument struct {
 	Control       *struct{}    `json:"control"` // no settings: being there is what counts
 	Visual        *visualDoc   `json:"visual"`
 	Mover         *moverDoc    `json:"mover"`
+
+	// Since 2026-12-28 (plan step 22), both optional, the document still
+	// version 1: E reaches its entities, and their default scripts.
+	Interactable *interactableDoc `json:"interactable"`
+	Scripts      []scriptDoc      `json:"scripts"`
+
+	// Since 2026-12-28 (plan step 22, parts 5 and 7): its stats' bases, by stat name, and its loot.
+	Stats map[string]json.Number `json:"stats"`
+	Loot  *lootDoc               `json:"loot"`
+}
+
+// lootDoc mirrors PrefabLoot in GameplayDocuments.cs.
+type lootDoc struct {
+	GoldMin      int64 `json:"goldMin"`
+	GoldMax      int64 `json:"goldMax"`
+	WarTokensMin int64 `json:"warTokensMin"`
+	WarTokensMax int64 `json:"warTokensMax"`
+	Items        []struct {
+		Item   string      `json:"item"`
+		Chance json.Number `json:"chance"`
+		Min    int64       `json:"min"`
+		Max    int64       `json:"max"`
+	} `json:"items"`
+}
+
+// gameplayEntry is one stat, effect or item in exodustWeb's answer (since 2026-12-28): its name,
+// revision and document.
+type gameplayEntry[D any] struct {
+	Name     string `json:"name"`
+	Revision int    `json:"revision"`
+	Document D      `json:"document"`
+}
+
+// statDoc mirrors StatDocument; effectDoc, EffectDocument; itemDoc, ItemDocument.
+type statDoc struct {
+	DisplayName string      `json:"displayName"`
+	Kind        string      `json:"kind"`
+	Shown       bool        `json:"shown"`
+	Base        json.Number `json:"base"`
+	Min         json.Number `json:"min"`
+	Max         json.Number `json:"max"`
+	Growth      *struct {
+		Cap            int64 `json:"cap"`
+		PointsPerValue int64 `json:"pointsPerValue"`
+	} `json:"growth"`
+}
+
+type effectDoc struct {
+	DisplayName string      `json:"displayName"`
+	Duration    string      `json:"duration"`
+	Seconds     json.Number `json:"seconds"`
+	Period      json.Number `json:"period"`
+	Modifiers   []struct {
+		Stat  string      `json:"stat"`
+		Op    string      `json:"op"`
+		Value json.Number `json:"value"`
+	} `json:"modifiers"`
+	Status    *string `json:"status"`
+	Stacking  string  `json:"stacking"`
+	MaxStacks int64   `json:"maxStacks"`
+}
+
+type itemDoc struct {
+	DisplayName string  `json:"displayName"`
+	Kind        string  `json:"kind"`
+	MaxStack    int64   `json:"maxStack"`
+	Rarity      string  `json:"rarity"`
+	Model       *string `json:"model"`
+	Use         *string `json:"use"`
+}
+
+// gameplaySpecs reads the answer's stats, effects and items into sim's design.
+func (a worldMapResponse) gameplaySpecs() (stats []sim.StatSpec, effects []sim.EffectSpec, items []sim.ItemSpec, err error) {
+	var r reader
+	for _, e := range a.Stats {
+		d := e.Document
+		spec := sim.StatSpec{Name: e.Name, Kind: d.Kind,
+			BaseMilli: r.milli(d.Base, "stat "+e.Name, "base", optional),
+			MinMilli:  r.milli(d.Min, "stat "+e.Name, "min", optional),
+			MaxMilli:  r.milli(d.Max, "stat "+e.Name, "max", optional)}
+		if d.Growth != nil {
+			spec.GrowthCap, spec.GrowthPointsPerValue = d.Growth.Cap, d.Growth.PointsPerValue
+		}
+		stats = append(stats, spec)
+	}
+	for _, e := range a.Effects {
+		d := e.Document
+		spec := sim.EffectSpec{Name: e.Name, Duration: d.Duration, Stacking: d.Stacking, MaxStacks: d.MaxStacks,
+			SecondsMilli: r.milli(d.Seconds, "effect "+e.Name, "seconds", optional),
+			PeriodMilli:  r.milli(d.Period, "effect "+e.Name, "period", optional)}
+		if d.Status != nil {
+			spec.Status = *d.Status
+		}
+		for _, m := range d.Modifiers {
+			spec.Modifiers = append(spec.Modifiers, sim.ModifierSpec{Stat: m.Stat, Op: m.Op, ValueMilli: r.milli(m.Value, "effect "+e.Name, "value", required)})
+		}
+		effects = append(effects, spec)
+	}
+	for _, e := range a.Items {
+		spec := sim.ItemSpec{Name: e.Name, MaxStack: e.Document.MaxStack}
+		if e.Document.Use != nil {
+			spec.Use = *e.Document.Use
+		}
+		items = append(items, spec)
+	}
+	return stats, effects, items, r.err
+}
+
+// interactableDoc mirrors PrefabInteractable in PrefabDocument.cs.
+type interactableDoc struct {
+	Prompt  string      `json:"prompt"` // what players read: "Open", "Enter"
+	Reach   json.Number `json:"reach"`  // metres, origin to origin; missing: 2
+	Enabled *bool       `json:"enabled"`
 }
 
 type bodyDoc struct {
@@ -266,7 +444,12 @@ type moverDoc struct {
 // contentSpec turns exodustWeb's answer into the design sim checks and plays,
 // on lv, the map's level (already checked).
 func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
-	spec := sim.ContentSpec{Level: lv}
+	spec := sim.ContentSpec{Level: lv, MapID: int64(a.ID)}
+	stats, effects, items, err := a.gameplaySpecs()
+	if err != nil {
+		return sim.ContentSpec{}, err
+	}
+	spec.Stats, spec.Effects, spec.Items = stats, effects, items
 	for _, p := range a.Prefabs {
 		ps, err := p.spec()
 		if err != nil {
@@ -295,7 +478,14 @@ func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
 			HeadingMilliDeg: r.milli(e.Heading, what, "heading", optional),
 		}
 		if o := e.Overrides; o != nil {
-			ps.Visible, ps.Active, ps.Gravity = o.Visible, o.Active, o.Gravity
+			ps.Visible, ps.Active, ps.Gravity, ps.Interactable = o.Visible, o.Active, o.Gravity, o.Interactable
+		}
+		if e.Scripts != nil {
+			scripts, err := scriptSpecs(*e.Scripts, what)
+			if err != nil {
+				return sim.ContentSpec{}, err
+			}
+			ps.HasScripts, ps.Scripts = true, scripts
 		}
 		spec.Placed = append(spec.Placed, ps)
 	}
@@ -328,6 +518,16 @@ func (a worldMapResponse) contentSpec(lv *sim.Level) (sim.ContentSpec, error) {
 			as.WidthMM = r.milli(ar.Width, what, "width", required)
 			as.DepthMM = r.milli(ar.Depth, what, "depth", required)
 		}
+		as.ZMM = r.milli(ar.Z, what, "z", optional)
+		if ar.Facing != "" {
+			facing := r.milli(ar.Facing, what, "facing", required)
+			as.FacingMilliDeg = &facing
+		}
+		scripts, err := scriptSpecs(ar.Scripts, what)
+		if err != nil {
+			return sim.ContentSpec{}, err
+		}
+		as.Scripts = scripts
 		spec.Areas = append(spec.Areas, as)
 	}
 	return spec, r.err
@@ -406,6 +606,30 @@ func (p prefabEntry) spec() (sim.PrefabSpec, error) {
 			BraceDecelMM:     r.milli(m.BraceDecel, "mover", "braceDecel", optional),
 		}
 	}
+	if len(d.Stats) > 0 {
+		ps.Stats = map[string]int64{}
+		for name, v := range d.Stats {
+			ps.Stats[name] = r.milli(v, "stats", name, required)
+		}
+	}
+	if l := d.Loot; l != nil {
+		ps.Loot = &sim.LootSpec{GoldMin: l.GoldMin, GoldMax: l.GoldMax, WarTokensMin: l.WarTokensMin, WarTokensMax: l.WarTokensMax}
+		for _, it := range l.Items {
+			ps.Loot.Items = append(ps.Loot.Items, sim.LootItemSpec{Item: it.Item, ChanceMilli: r.milli(it.Chance, "loot", it.Item, required), Min: it.Min, Max: it.Max})
+		}
+	}
+	if it := d.Interactable; it != nil {
+		ps.Interactable = &sim.InteractableSpec{
+			Prompt:  it.Prompt,
+			ReachMM: r.milli(it.Reach, "interactable", "reach", optional),
+			Enabled: it.Enabled == nil || *it.Enabled,
+		}
+	}
+	scripts, err := scriptSpecs(d.Scripts, "its scripts")
+	if err != nil {
+		return sim.PrefabSpec{}, err
+	}
+	ps.Scripts = scripts
 	return ps, r.err
 }
 

@@ -48,6 +48,12 @@ const (
 	controlKind
 	visualKind
 	moverKind
+	interactableKind // since 2026-12-28 (plan step 22)
+	statsKind        // stats.go
+	effectsKind      // effects.go
+	lifeKind         // life.go
+	lootKind         // loot.go
+	bagKind          // loot.go
 	kindCount
 )
 
@@ -104,23 +110,48 @@ type State struct {
 	slots []slot
 	free  []uint32 // empty slots, reused last-in first-out
 
-	transforms table[Transform]
-	bodies     table[Body]
-	colliders  table[Collider]
-	controls   table[Control]
-	visuals    table[Visual]
-	movers     table[Mover]
+	transforms    table[Transform]
+	bodies        table[Body]
+	colliders     table[Collider]
+	controls      table[Control]
+	visuals       table[Visual]
+	movers        table[Mover]
+	interactables table[Interactable]
+	statses       table[Stats]
+	effectses     table[Effects]
+	lives         table[Life]
+	loots         table[Loot]
+	bags          table[Bag]
+
+	// Seed and nextItem make the ids of the items taken in this world (loot.go): the server sets
+	// Seed, from its own randomness, when it makes the state.
+	Seed     uint64
+	nextItem uint64
+
+	// bonus is each faction's loot bonus (factions.go), as the last Balance input set it; 0: none.
+	bonus [MaxFactions]physics.Fixed
 
 	// players finds the Character each player drives. Only ever looked up,
 	// never walked through: Go visits a map in random order.
 	players map[PlayerID]EntityID
 
+	// Events is what happened in the last tick (events.go), in order: what
+	// the server reads after Tick (a Character removed, a travel), and what
+	// scripts reacted to. Tick empties it first.
+	Events []Event
+
+	// inside is who is in each area and zone entity, as the last tick left
+	// them, sorted (events.go): the events are worked out from its changes.
+	inside []stay
+
 	// scratch is work space for Tick, kept between ticks to avoid allocating.
 	// It is not part of the world: never compared, never cloned.
 	scratch struct {
-		bodies []physics.Body
-		owners []uint32
-		space  physics.Space
+		bodies   []physics.Body
+		owners   []uint32
+		space    physics.Space
+		contacts []physics.Contact // the last step's, as physics returned them (it owns them): for events.go
+		stays    []stay            // events.go's work space
 	}
 }
 
@@ -153,21 +184,35 @@ func (s *State) place(c *Content, p Placement) {
 	if b := component(s, &s.bodies, bodyKind, id); b != nil {
 		p.Gravity.apply(&b.Gravity)
 	}
+	if it := component(s, &s.interactables, interactableKind, id); it != nil {
+		p.Interactable.apply(&it.Enabled)
+	}
 }
 
 // Clone returns a copy of s that shares nothing with it.
 func (s *State) Clone() *State {
 	return &State{
-		Counter:    s.Counter,
-		slots:      slices.Clone(s.slots),
-		free:       slices.Clone(s.free),
-		transforms: s.transforms.clone(),
-		bodies:     s.bodies.clone(),
-		colliders:  s.colliders.clone(),
-		controls:   s.controls.clone(),
-		visuals:    s.visuals.clone(),
-		movers:     s.movers.clone(),
-		players:    maps.Clone(s.players),
+		Counter:       s.Counter,
+		slots:         slices.Clone(s.slots),
+		free:          slices.Clone(s.free),
+		transforms:    s.transforms.clone(),
+		bodies:        s.bodies.clone(),
+		colliders:     s.colliders.clone(),
+		controls:      s.controls.clone(),
+		visuals:       s.visuals.clone(),
+		movers:        s.movers.clone(),
+		interactables: s.interactables.clone(),
+		statses:       s.statses.clone(),
+		effectses:     s.effectses.clone(),
+		lives:         s.lives.clone(),
+		loots:         s.loots.clone(),
+		bags:          s.bags.clone(),
+		Seed:          s.Seed,
+		nextItem:      s.nextItem,
+		bonus:         s.bonus,
+		players:       maps.Clone(s.players),
+		Events:        slices.Clone(s.Events),
+		inside:        slices.Clone(s.inside),
 	}
 }
 
@@ -223,6 +268,17 @@ func (s *State) spawn(c *Content, p PrefabID, pos physics.Vec3, heading physics.
 		mv.Grounded = true
 		sl.rows[moverKind] = s.movers.add(i, mv)
 	}
+	if pf.Interactable != nil {
+		sl.rows[interactableKind] = s.interactables.add(i, *pf.Interactable)
+	}
+	if pf.Stats != nil {
+		// Whatever has stats can take effects, be hurt and die (since 2026-12-28).
+		sl.rows[statsKind] = s.statses.add(i, *pf.Stats)
+		sl.rows[effectsKind] = s.effectses.add(i, Effects{})
+		sl.rows[lifeKind] = s.lives.add(i, Life{})
+	} else if p == c.lootBag && p != 0 {
+		sl.rows[lifeKind] = s.lives.add(i, Life{}) // a bag on the ground goes when its loot's time is over
+	}
 	return makeID(i, sl.gen)
 }
 
@@ -239,6 +295,12 @@ func (s *State) despawn(id EntityID) {
 	removeRow(s, &s.controls, controlKind, sl.rows[controlKind])
 	removeRow(s, &s.visuals, visualKind, sl.rows[visualKind])
 	removeRow(s, &s.movers, moverKind, sl.rows[moverKind])
+	removeRow(s, &s.interactables, interactableKind, sl.rows[interactableKind])
+	removeRow(s, &s.statses, statsKind, sl.rows[statsKind])
+	removeRow(s, &s.effectses, effectsKind, sl.rows[effectsKind])
+	removeRow(s, &s.lives, lifeKind, sl.rows[lifeKind])
+	removeRow(s, &s.loots, lootKind, sl.rows[lootKind])
+	removeRow(s, &s.bags, bagKind, sl.rows[bagKind])
 
 	sl.alive = false
 	sl.prefab = 0
@@ -313,6 +375,7 @@ type EntityView struct {
 	Player   PlayerID // who drives it; 0: nobody, or a brain
 	Airborne bool     // in the air, jumping or falling (move.go): its driver has no control until it lands
 	Braking  bool     // braced on the ground and still sliding (move.go): clients draw marks
+	Dead     bool     // since 2026-12-28 (life.go): it died; a player's Character comes back soon
 }
 
 // View returns what the server may read of entity id, visible or not, and
@@ -322,6 +385,61 @@ func (s *State) View(id EntityID) (EntityView, bool) {
 		return EntityView{}, false
 	}
 	return s.view(id.slot()), true
+}
+
+// PlayerView returns what the server may read of player p's Character, and
+// false if p has none here: the server saves where it stands (since
+// 2026-12-28).
+func (s *State) PlayerView(p PlayerID) (EntityView, bool) {
+	id, ok := s.players[p]
+	if !ok {
+		return EntityView{}, false
+	}
+	return s.View(id)
+}
+
+// addBag gives a player's Character its run's bag (since 2026-12-28, loot.go).
+func (s *State) addBag(id EntityID, contents BagContents) {
+	sl, ok := s.slotOf(id)
+	if !ok || sl.rows[bagKind] >= 0 {
+		return
+	}
+	sl.rows[bagKind] = s.bags.add(id.slot(), Bag{Slots: contents.Slots, Gold: contents.Gold, Bank: contents.Bank, WarTokens: contents.WarTokens})
+}
+
+// PlayerHUD is what a player's own screen shows of its Character (since 2026-12-28): its stats'
+// values and bars, by the stat's place in Content.Stats, its statuses, its bag and its gold.
+type PlayerHUD struct {
+	Stats    Stats
+	HasStats bool
+	Statuses []uint8 // indices into Content.Statuses, plus 1
+	Bag      Bag
+	HasBag   bool
+	Dead     bool
+}
+
+// HUDOf returns what player p's screen shows, and false if p has no Character here.
+func (s *State) HUDOf(c *Content, p PlayerID) (PlayerHUD, bool) {
+	id, ok := s.players[p]
+	if !ok {
+		return PlayerHUD{}, false
+	}
+	var hud PlayerHUD
+	if st := component(s, &s.statses, statsKind, id); st != nil {
+		hud.Stats, hud.HasStats = *st, true
+	}
+	if fx := component(s, &s.effectses, effectsKind, id); fx != nil {
+		for k := range fx.Count {
+			if status := c.Effects[fx.Active[k].Effect-1].Status; status != 0 && !slices.Contains(hud.Statuses, status) {
+				hud.Statuses = append(hud.Statuses, status)
+			}
+		}
+	}
+	if bag := component(s, &s.bags, bagKind, id); bag != nil {
+		hud.Bag, hud.HasBag = *bag, true
+	}
+	hud.Dead = s.isDead(id)
+	return hud, true
 }
 
 // view is what the server may read of the entity in slot i, a living one.
@@ -335,6 +453,9 @@ func (s *State) view(i uint32) EntityView {
 	if m := sl.rows[moverKind]; m >= 0 {
 		view.Airborne = s.movers.rows[m].Airborne
 		view.Braking = s.movers.rows[m].Braking
+	}
+	if l := sl.rows[lifeKind]; l >= 0 && sl.rows[statsKind] >= 0 {
+		view.Dead = s.lives.rows[l].Dead
 	}
 	return view
 }
