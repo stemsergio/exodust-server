@@ -93,7 +93,7 @@ func sameState(a, b *State) bool {
 		sameTable(a.colliders, b.colliders) && sameTable(a.controls, b.controls) &&
 		sameTable(a.visuals, b.visuals) && sameTable(a.movers, b.movers) &&
 		sameTable(a.interactables, b.interactables) &&
-		slices.Equal(a.Events, b.Events) && slices.Equal(a.inside, b.inside) &&
+		slices.Equal(a.Events, b.Events) && slices.Equal(a.Departed, b.Departed) && slices.Equal(a.inside, b.inside) &&
 		sameTable(a.statses, b.statses) && sameTable(a.effectses, b.effectses) &&
 		sameTable(a.lives, b.lives) && sameTable(a.loots, b.loots) && sameTable(a.bags, b.bags) &&
 		a.Seed == b.Seed && a.nextItem == b.nextItem && a.bonus == b.bonus &&

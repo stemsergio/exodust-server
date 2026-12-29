@@ -260,6 +260,11 @@ func runScripts(c *Content, s *State) {
 // mayTrigger reports whether entity id, alive, is one that who lets set a
 // script off.
 func (s *State) mayTrigger(who ScriptWho, id EntityID) bool {
+	if s.isDead(id) {
+		// A body sets nothing off (final check, 2026-12-28): a dead player's body sliding
+		// through a door would travel, and come back to life on the other map.
+		return false
+	}
 	ctl := component(s, &s.controls, controlKind, id)
 	switch who {
 	case WhoPlayers:
@@ -296,6 +301,7 @@ func (s *State) act(c *Content, id EntityID, k, a int32) bool {
 			ev.Pos, ev.Heading = tr.Pos, tr.Heading
 		}
 		s.Events = append(s.Events, ev)
+		s.depart(ctl.Player, id)
 		delete(s.players, ctl.Player)
 		s.despawn(id)
 		return false

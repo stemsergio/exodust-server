@@ -140,6 +140,12 @@ type State struct {
 	// scripts reacted to. Tick empties it first.
 	Events []Event
 
+	// Departed is what each player's Character carried as it left the world in
+	// the last tick (a travel, or its 60 s ran out), in order (since
+	// 2026-12-28): the server keeps it for the Character's next appearance,
+	// since exodustWeb may not have saved its last loot yet. Tick empties it.
+	Departed []Departure
+
 	// inside is who is in each area and zone entity, as the last tick left
 	// them, sorted (events.go): the events are worked out from its changes.
 	inside []stay
@@ -212,6 +218,7 @@ func (s *State) Clone() *State {
 		bonus:         s.bonus,
 		players:       maps.Clone(s.players),
 		Events:        slices.Clone(s.Events),
+		Departed:      slices.Clone(s.Departed),
 		inside:        slices.Clone(s.inside),
 	}
 }

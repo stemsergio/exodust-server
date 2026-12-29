@@ -254,6 +254,9 @@ func (inst *instance) run() {
 				} else {
 					inst.saveSeat(state, p, seats)
 				}
+				if hud, ok := state.HUDOf(inst.content, p); ok && hud.HasBag && inst.realm != nil {
+					inst.realm.rememberBag(seats[p], inst.content, hud.Bag) // they reconnect at once: their loot may not be saved yet
+				}
 				inst.leftSeat(p, seats)
 			}
 			for c := range clients {
@@ -346,6 +349,7 @@ func (inst *instance) handleEvents(state *sim.State, clients map[*client]bool, s
 				continue
 			}
 			inst.save(s, stateAt(int64(inst.played.id), ev.Pos, ev.Heading))
+			inst.rememberDeparted(state, s, ev.Player)
 			inst.leftSeat(ev.Player, seats)
 
 		case sim.EventGold:
@@ -382,6 +386,7 @@ func (inst *instance) handleEvents(state *sim.State, clients map[*client]bool, s
 			}
 			if s, ok := seats[ev.Player]; ok {
 				inst.save(s, savedState{V: savedStateVersion, Map: to, Arrival: act.Arrival, Heading: uint32(ev.Heading)})
+				inst.rememberDeparted(state, s, ev.Player)
 				inst.leftSeat(ev.Player, seats)
 			}
 			delete(sent, ev.Player)
@@ -416,6 +421,19 @@ func (inst *instance) saveSeat(state *sim.State, p sim.PlayerID, seats map[sim.P
 	}
 	if v, ok := state.PlayerView(p); ok {
 		inst.save(s, stateAt(int64(inst.played.id), v.Pos, v.Heading))
+	}
+}
+
+// rememberDeparted hands the realm the bag player p's Character carried as it left the world this
+// tick (sim's Departed), for its next appearance (realm.rememberBag).
+func (inst *instance) rememberDeparted(state *sim.State, s seat, p sim.PlayerID) {
+	if inst.realm == nil {
+		return
+	}
+	for _, d := range state.Departed {
+		if d.Player == p {
+			inst.realm.rememberBag(s, inst.content, d.Bag)
+		}
 	}
 }
 

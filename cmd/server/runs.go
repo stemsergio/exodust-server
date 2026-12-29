@@ -23,11 +23,14 @@ package main
 //	404 when there is no such run.
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 
 	"exodust/server/physics"
 	"exodust/server/sim"
@@ -143,17 +146,35 @@ func stateAt(mapID int64, pos physics.Vec3, heading physics.Angle) savedState {
 	}
 }
 
-// bagOf turns the sheet's bag and gold into what its Character carries in content c: items c
-// doesn't know (deleted since) or slots past the bag's size are left out.
+// bagOf turns the sheet's bag and gold into what its Character carries in content c. Items c
+// doesn't know (deleted since) are left out. A stack whose slot is taken, or past the bag's size,
+// goes to the first free slot, in the order of slot and id, so the same bag always reads the same
+// way and no stack hides behind another (final check, 2026-12-28); with no free slot it stays
+// in exodustWeb, unread.
 func (sh runSheet) bagOf(c *sim.Content) *sim.BagContents {
 	bag := &sim.BagContents{Gold: sh.Gold, Bank: sh.BankGold, WarTokens: sh.WarTokens}
-	for _, it := range sh.Bag {
+	stacks := slices.Clone(sh.Bag)
+	slices.SortFunc(stacks, func(a, b itemFact) int {
+		return cmp.Or(cmp.Compare(a.Slot, b.Slot), strings.Compare(a.ID, b.ID))
+	})
+	var moved []sim.Slot
+	for _, it := range stacks {
 		item, ok := c.ItemNamed(it.Item)
 		id, okID := parseItemID(it.ID)
-		if !ok || !okID || it.Slot < 0 || it.Slot >= sim.BagSlots || it.Count <= 0 {
+		if !ok || !okID || it.Count <= 0 {
 			continue
 		}
-		bag.Slots[it.Slot] = sim.Slot{Item: uint16(item + 1), Count: uint16(min(it.Count, 65535)), ID: id}
+		stack := sim.Slot{Item: uint16(item + 1), Count: uint16(min(it.Count, 65535)), ID: id}
+		if it.Slot >= 0 && it.Slot < sim.BagSlots && bag.Slots[it.Slot].Item == 0 {
+			bag.Slots[it.Slot] = stack
+		} else {
+			moved = append(moved, stack)
+		}
+	}
+	for _, stack := range moved {
+		if k := slices.IndexFunc(bag.Slots[:], func(s sim.Slot) bool { return s.Item == 0 }); k >= 0 {
+			bag.Slots[k] = stack
+		}
 	}
 	return bag
 }

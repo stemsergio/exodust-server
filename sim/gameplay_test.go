@@ -210,3 +210,33 @@ func TestAStunnedBodyDoesNotWalk(t *testing.T) {
 		t.Fatalf("stunned, it walked from y %v to %v", before.Y, after.Y)
 	}
 }
+
+// Final check, 2026-12-28: a Character leaving the world says what it carried, for the server to
+// keep until exodustWeb has saved it; and a dead body sets nothing off.
+
+func TestATravellerLeavesWithItsBag(t *testing.T) {
+	travel := []ScriptSpec{{When: "enter", Do: []ActionSpec{{Travel: &TravelSpec{Map: 12}}}}}
+	c := contentWith(t, nil, []AreaSpec{{Name: "portal", Kind: "trigger", Shape: "circle", XMM: -3000, YMM: 1500, RadiusMM: 1000, Scripts: travel}})
+	s := NewState(c)
+	Tick(c, s, []Input{{Kind: Join, Player: 1, Bag: &BagContents{Gold: 42, Bank: 7, WarTokens: 3}}})
+	if d := s.Departed; len(d) != 1 || d[0].Player != 1 || d[0].Bag.Gold != 42 || d[0].Bag.Bank != 7 || d[0].Bag.WarTokens != 3 {
+		t.Fatalf("departed %+v; want player 1 leaving with 42 gold, 7 in the bank and 3 WarTokens", d)
+	}
+	Tick(c, s, nil)
+	if len(s.Departed) != 0 {
+		t.Fatalf("a tick later, departed %+v; want none", s.Departed)
+	}
+}
+
+func TestTheDeadSetNothingOff(t *testing.T) {
+	c := gameplayContent(t, "doom") // it dies on its first tick, inside the field
+	s := NewState(c)
+	Tick(c, s, []Input{{Kind: Join, Player: 1}})
+	id := s.players[1]
+	if !s.isDead(id) {
+		t.Fatal("doomed, it should be dead")
+	}
+	if s.mayTrigger(WhoPlayers, id) || s.mayTrigger(WhoAnyone, id) {
+		t.Fatal("a dead body sets scripts off")
+	}
+}

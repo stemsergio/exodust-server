@@ -120,6 +120,7 @@ type Input struct {
 func Tick(c *Content, s *State, inputs []Input) {
 	s.Counter++
 	s.Events = s.Events[:0]
+	s.Departed = s.Departed[:0]
 	for _, in := range inputs {
 		apply(c, s, in)
 	}
@@ -269,6 +270,7 @@ func (s *State) removeCharacter(id EntityID) {
 			ev.Pos, ev.Heading = tr.Pos, tr.Heading
 		}
 		s.Events = append(s.Events, ev)
+		s.depart(ctl.Player, id)
 		delete(s.players, ctl.Player)
 	}
 	s.despawn(id)

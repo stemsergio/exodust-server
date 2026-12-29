@@ -138,9 +138,13 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 	defer s.accounts.disconnect(c)
 
 	// 3. Into the realm's open world, if there is room.
-	inst, ok := s.realm.enter(c)
-	if !ok {
+	inst, result := s.realm.enter(c)
+	switch result {
+	case full:
 		conn.Close(closeFull, "the instance is full")
+		return
+	case ended:
+		conn.Close(websocket.StatusGoingAway, "the server is stopping")
 		return
 	}
 	defer inst.exit(c)

@@ -41,6 +41,7 @@ type realm struct {
 	loaded       map[int64]playedMap    // the maps those copies play, by exodustWeb's id: the newest version known
 	presence     map[string]*instance   // account -> the instance its Character is in, connected or waiting for it
 	recent       map[string]recentState // run (or account) -> the state last saved for it here
+	bags         map[string]recentBag   // run -> what its Character carried when it last left an instance here
 
 	// Factions (since 2026-12-28, prepared: factions come later). factions is each present
 	// account's run's faction; lastBonus, the bonuses balance last worked out from them; bonus,
@@ -61,6 +62,16 @@ type copyKey struct {
 // reconnects a second after a travel or a map change).
 type recentState struct {
 	state savedState
+	at    time.Time
+}
+
+// recentBag is the bag a run's Character carried when it left an instance here (a travel, a map
+// reloading, its 60 s running out), by item name, so any map can read it: the realm prefers it to
+// the sheet's for recentFor, as it does states (final check, 2026-12-28). exodustWeb may not have
+// applied the last loot yet, and a bag read without it hid that loot until the next load, and let
+// a new one take its slot.
+type recentBag struct {
+	sheet runSheet // its gold, bank, WarTokens and bag only
 	at    time.Time
 }
 
@@ -86,6 +97,7 @@ func newRealm(id int, m playedMap, src mapSource, sv *saver) *realm {
 		loaded:   map[int64]playedMap{},
 		presence: map[string]*instance{},
 		recent:   map[string]recentState{},
+		bags:     map[string]recentBag{},
 		factions: map[string]uint8{},
 	}
 	r.lastBonus = bonuses(r.factions)
@@ -106,18 +118,22 @@ func (r *realm) openInstance(kind instanceKind, owner string, m playedMap) *inst
 func (r *realm) worldMapID() int64 { return int64(r.world.Load().played.id) }
 
 // enter puts tab c where its player belongs (place) and returns the instance
-// it entered. It returns false if there is no room.
-func (r *realm) enter(c *client) (*instance, bool) {
+// it entered, or why it couldn't: full (no room), or ended (the server is
+// stopping).
+func (r *realm) enter(c *client) (*instance, entry) {
 	for {
 		inst, plan := r.place(c)
-		switch inst.enter(c, plan) {
-		case entered:
-			return inst, true
-		case full:
-			return nil, false
+		switch result := inst.enter(c, plan); result {
+		case entered, full:
+			return inst, result
 		case ended:
 			// That instance ended while we knocked (its map was replaced, or
-			// a copy closed): ask again.
+			// a copy closed): ask again. Unless the open world itself has
+			// ended: only the server stopping does that, and asking again
+			// would find it again, forever (final check, 2026-12-28).
+			if r.world.Load().ended() {
+				return nil, ended
+			}
 		}
 	}
 }
@@ -183,7 +199,7 @@ func (r *realm) plan(inst *instance, c *client, st savedState) joinPlan {
 	content := inst.content
 	var plan joinPlan
 	if c.sheet != nil {
-		plan.bag = c.sheet.bagOf(content)
+		plan.bag = r.bagFor(c).bagOf(content)
 		plan.faction = c.sheet.Faction
 		leader := c.sheet.leader() // the character its player controls: the first of its party
 		if id, ok := content.PrefabNamed(leader); ok && content.Prefab(id).Control != nil {
@@ -442,6 +458,42 @@ func (r *realm) saveState(s seat, st savedState) {
 	if s.run != 0 {
 		r.saver.submit(result{Run: s.run, Session: s.session, Kind: "state", State: &st})
 	}
+}
+
+// rememberBag keeps bag, carried by the Character of the run seated in s as it left an instance
+// whose content is c, for its next appearance (recentBag). Called from instances' loops.
+func (r *realm) rememberBag(s seat, c *sim.Content, bag sim.Bag) {
+	if s.run == 0 {
+		return // the load bot's: nothing is saved, so nothing to wait for
+	}
+	sheet := runSheet{Gold: bag.Gold, BankGold: bag.Bank, WarTokens: bag.WarTokens}
+	for k, slot := range bag.Slots {
+		if slot.Item != 0 && slot.Count > 0 {
+			sheet.Bag = append(sheet.Bag, itemFact{ID: itemIDText(slot.ID), Item: c.Items[slot.Item-1].Name, Count: int(slot.Count), Slot: k})
+		}
+	}
+	r.mu.Lock()
+	r.bags[s.stateKey()] = recentBag{sheet: sheet, at: time.Now()}
+	if len(r.bags) > 4*len(r.presence)+64 { // forget what is old, now and then
+		for key, rb := range r.bags {
+			if time.Since(rb.at) > recentFor {
+				delete(r.bags, key)
+			}
+		}
+	}
+	r.mu.Unlock()
+}
+
+// bagFor is what c's Character carries in: the bag it last left an instance here with, if that
+// was lately (recentFor), else its sheet's. c has a sheet.
+func (r *realm) bagFor(c *client) runSheet {
+	r.mu.Lock()
+	rb, ok := r.bags[c.stateKey()]
+	r.mu.Unlock()
+	if ok && time.Since(rb.at) < recentFor {
+		return rb.sheet
+	}
+	return *c.sheet
 }
 
 // saveFact sends a fact about the run seated in s to be saved (gold, an item: plan step 22, part

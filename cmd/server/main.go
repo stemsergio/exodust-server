@@ -91,20 +91,25 @@ func main() {
 	// seconds to confirm it.
 	stopping, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-stopping.Done()
 		log.Print("stopping: saving everyone")
-		home.closeAll(websocket.StatusGoingAway, "the server is stopping")
-		sv.close(5 * time.Second)
+		// No new tabs from here on (final check, 2026-12-28: one arriving
+		// meanwhile knocked on the closed world forever). Shutdown leaves the
+		// open WebSockets alone: closeAll closes them, saving everyone first.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		httpServer.Shutdown(ctx)
+		home.closeAll(websocket.StatusGoingAway, "the server is stopping")
+		sv.close(5 * time.Second)
 	}()
 
 	log.Printf("realm %d listening on :%s", realmID, port)
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
-	<-stopping.Done() // ListenAndServe returned because of the stop: let it finish
+	<-stopped // ListenAndServe returned because of the stop: let the saving finish
 	log.Print("stopped")
 }

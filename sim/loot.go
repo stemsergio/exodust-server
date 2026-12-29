@@ -126,6 +126,19 @@ type Loot struct {
 	OwnerFaction uint8
 }
 
+// Departure is the bag a player's Character carried as it left the world (State.Departed).
+type Departure struct {
+	Player PlayerID
+	Bag    Bag
+}
+
+// depart notes the bag player's Character id carries as it leaves the world.
+func (s *State) depart(player PlayerID, id EntityID) {
+	if bag := component(s, &s.bags, bagKind, id); bag != nil {
+		s.Departed = append(s.Departed, Departure{Player: player, Bag: *bag})
+	}
+}
+
 // BagContents is what a run's bag holds when its Character joins (the server reads it from the
 // run's sheet): slots, carried gold, bank and WarTokens.
 type BagContents struct {

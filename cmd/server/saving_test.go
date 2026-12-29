@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -119,4 +121,66 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// Final check, 2026-12-28: the bag a Character arrives with. exodustWeb may not have applied its
+// last loot yet, so the realm keeps the bag it left with for a while; and a bag read from the sheet
+// never hides a stack behind another.
+
+// contentWithItems is a one-cell map whose game has the items apple (5 to a stack) and gem.
+func contentWithItems(t *testing.T) *sim.Content {
+	t.Helper()
+	body := `{"id":1,"name":"X","revision":1,"map":{` + oneCellJSON + `},"prefabs":[` + characterJSON + `],
+		"items":[{"name":"apple","revision":1,"document":{"maxStack":5}},{"name":"gem","revision":1,"document":{"maxStack":1}}]}`
+	srv := fakeExodustWeb(t, http.StatusOK, "", body)
+	m, _, err := newMapSource(srv.URL, testKey, 1).fetch("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.content
+}
+
+func TestABagNeverHidesAStack(t *testing.T) {
+	c := contentWithItems(t)
+	id := func(n int) string { return fmt.Sprintf("%032x", n) }
+	sheet := runSheet{Gold: 5, Bag: []itemFact{
+		{ID: id(2), Item: "gem", Count: 1, Slot: 0}, // two stacks in slot 0: a bag read before its last loot was saved
+		{ID: id(1), Item: "apple", Count: 3, Slot: 0},
+		{ID: id(3), Item: "apple", Count: 2, Slot: 99}, // past the bag's size
+		{ID: id(4), Item: "gone", Count: 1, Slot: 2},   // an item deleted since: left out
+	}}
+	bag := sheet.bagOf(c)
+	apple, _ := c.ItemNamed("apple")
+	gem, _ := c.ItemNamed("gem")
+	want := [3]sim.Slot{
+		{Item: uint16(apple + 1), Count: 3, ID: sim.ItemID{Lo: 1}}, // the smaller id keeps the slot
+		{Item: uint16(gem + 1), Count: 1, ID: sim.ItemID{Lo: 2}},   // the first free slot, in order of slot and id
+		{Item: uint16(apple + 1), Count: 2, ID: sim.ItemID{Lo: 3}},
+	}
+	if bag.Gold != 5 || [3]sim.Slot(bag.Slots[:3]) != want || bag.Slots[3] != (sim.Slot{}) {
+		t.Fatalf("got gold %d and slots %+v, want 5 and %+v", bag.Gold, bag.Slots[:4], want)
+	}
+}
+
+func TestTheRealmRemembersTheBagACharacterLeftWith(t *testing.T) {
+	c := contentWithItems(t)
+	r := &realm{bags: map[string]recentBag{}, presence: map[string]*instance{}}
+	apple, _ := c.ItemNamed("apple")
+	var left sim.Bag
+	left.Gold, left.Bank, left.WarTokens = 30, 4, 2
+	left.Slots[3] = sim.Slot{Item: uint16(apple + 1), Count: 2, ID: sim.ItemID{Lo: 9}}
+	s := seat{account: "a", run: 12}
+	r.rememberBag(s, c, left)
+
+	tab := &client{userID: "a", run: 12, sheet: &runSheet{ID: 12, Gold: 10}} // the sheet hasn't caught up
+	got := r.bagFor(tab).bagOf(c)
+	if got.Gold != 30 || got.Bank != 4 || got.WarTokens != 2 || got.Slots[3] != left.Slots[3] {
+		t.Fatalf("got %+v, want the bag it left with", got)
+	}
+	rb := r.bags[s.stateKey()]
+	rb.at = time.Now().Add(-recentFor - time.Second)
+	r.bags[s.stateKey()] = rb
+	if got := r.bagFor(tab).bagOf(c); got.Gold != 10 {
+		t.Fatalf("long after: gold %d, want the sheet's 10", got.Gold)
+	}
 }

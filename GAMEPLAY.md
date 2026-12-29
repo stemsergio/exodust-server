@@ -20,7 +20,8 @@
 > Later still that day Sergio split the gold lost on death in thirds, closed a player's dropped
 > gold to him and his faction (J), and added WarTokens (L), a bonus for the smaller faction online
 > (M) and instant loot for later (N); Claude built J to M the same day, before Sergio's months away
-> (a new side job).
+> (a new side job). That night Sergio wrote and applied the migration (`gamebasis`), committed both
+> repos and asked for a final check for unsolved issues: "Final check" below, by Claude.
 
 ## Where it stands
 
@@ -34,7 +35,7 @@
 | 6. Effects, health and death | the effects core (plan step 13), death with its gold rule, impact damage (physics M7), the damage ledger | written 2026-12-28 (Claude): the Effects list, scripts' "apply effect", instant, timed, infinite and repeating effects, statuses ("stunned" stops a body), death, respawn after 5 s, the dropped gold, impact damage, the ledger |
 | 7. Items, gold and loot | a bag of slots, gold carried and banked, loot on the mob's body | written 2026-12-28 (Claude): the Items list, prefabs' Loot, pools that open by share over 25 s then 15 s for anyone, chests, the bag (saved as facts), your bag and gold on screen; later that day the thirds, WarTokens and the faction bonus (J, L, M); using consumables on keys 1 to 4 not yet |
 
-**What Sergio writes before running it: one migration** (the models are written: `Run.cs`,
+**Sergio's one migration, done on 2026-12-28 as `gamebasis`** (the models: `Run.cs`,
 `PartyCharacter.cs`, `AppliedResult.cs`, `UserProgress.cs`, `ApplicationDbContext.cs`):
 - Step 21's: tables `Powers` and `GameSettings`; columns `Maps.Kind` and `Maps.StoryOrder`.
 - Runs (since 2026-12-28): table `Runs` (`UserId`, cascade with the account; `Name`; `Gold`;
@@ -47,9 +48,8 @@
   concurrency token; `Content`; the dates; `Models/GameplayDocuments.cs`), and `RunItems` (`Id`, a
   GUID, the key; `RunId`, cascade with the run; `Item`; `Count`; `Slot`; `CreatedAtUtc`).
 
-On 2026-12-28 `exodustWeb/Exodust.Web/Migrations` had none of these: until the migration exists the
-site logs that the model has changes no migration covers and skips seeding, and the game page fails
-on the missing tables.
+Sergio wrote it that night (`Migrations/20261229033034_gamebasis.cs`); Claude's final check found
+it matches the models, with one path for deletions into `UserProgress` (SQL Server refuses two).
 
 ## The code before step 22 (Claude's review, 2026-12-28)
 
@@ -388,6 +388,47 @@ the moment the bar allows gains nothing; how one pool is split then is to decide
 - **Not yet**: growth (by use and by defeat), using consumables on keys 1 to 4, others' health over
   their heads, a death clip (the chat Three.js ART's), and attacks (plan step 15), without which
   only chests, the world (scripts' effects, falls) and PvP's dropped gold give loot.
+
+## Final check (2026-12-28, Claude, at Sergio's request)
+
+After Sergio's migration, a review of all of step 22: the migration against the models, saving,
+connections and travel, sim's scripts, effects, death and loot, exodustWeb's lists and API, and
+the browser. Go vet passes, exodustWeb builds, the browser's scripts parse; the Go tests (the new
+ones included) are written and not run, and nothing has run in a browser.
+
+Fixed:
+- **A save that would have held up every save.** A bag slot emptied (nothing does it yet:
+  consumables will) is a result whose item has no name, which exodustWeb refused, and the game
+  server sends a refused batch again forever. exodustWeb now takes it, and skips, with a warning,
+  a stack that holds something but names no item.
+- **Loot taken just before a door.** The new map read the bag from exodustWeb, which may not have
+  saved the last loot yet (while saving retries after a hiccup, for instance): the loot vanished
+  from the bag until the next load, and new loot could take its slot and hide one stack behind
+  the other for good. Now the realm keeps the bag each run's Character left an instance with
+  (a travel, a map reloading, its 60 s running out) for 2 minutes, as it keeps states, and reads
+  it first; and a bag read from exodustWeb sends a stack whose slot is taken to the first free one.
+- **Deleting an item players hold** made it vanish from their bags: the game maker now refuses,
+  as it does for items prefabs drop.
+- **A dead body set scripts off**: a dead player's body sliding through a door travelled, and came
+  back to life on the other map. The dead set nothing off now.
+- **Stopping the server** still took connections, and one arriving then knocked on the closed
+  world forever: the server stops taking them first, then saves everyone.
+- **The browser** showed "E Loot" over dead players' bodies (their gold lies in the bag beside
+  them) and prompts while dead: "Loot" is now only over bodies no player drives, and none while
+  dead.
+
+Left, written down for later (none breaks the game today):
+- Two realms saving one run's gold at the same moment could lose one change (exodustWeb reads,
+  adds and writes it). Only with several realms; a row version on `Runs` (a migration) or one
+  atomic update fixes it.
+- `AppliedResults` grows forever; its index on `AppliedAtUtc` is there for a cleanup (results more
+  than a week old can never be sent again).
+- The kept bag and state assume one realm: a run played in another within 2 minutes comes back
+  with the older one on screen (nothing saved is lost; the next load is right).
+- A dead NPC that drops nothing still shows "Loot" (the welcome doesn't say which prefabs drop
+  loot); a body whose loot isn't open to you yet shows it too.
+- Areas are columns: a player on a bridge over a door's area sets it off.
+- A placed entity can't turn its prefab's scripts off: none of its own means its prefab's.
 
 ## Claude's defaults inside the plan (to confirm)
 
